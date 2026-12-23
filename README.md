@@ -38,6 +38,7 @@ Then open the link on your phone and choose Add to Home Screen.
 | Eagle | Weekly report, picked up by the daily scan |
 | Kuna | Monthly report, picked up by the daily scan |
 | Canyon County (land outside city limits) | Live county permit map, scanned daily |
+| Every main city | New developments filed with the city, from COMPASS, the regional planning agency. Early plans, not building permits |
 | Meridian, Nampa | You add their PDF reports |
 | Star, Middleton, Caldwell | Closed to software. Settings has a ready public records request |
 

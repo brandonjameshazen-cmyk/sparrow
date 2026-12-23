@@ -153,10 +153,11 @@ test('Meridian and Nampa reports are read into leads', async () => {
 });
 test('only offices inside the circle are used, and coverage is honest', () => {
   const boise = { lat: 43.615, lng: -116.202 }, names = r => builtins().filter(s => near(s, { ...boise, radius: r })).map(s => s.city);
-  assert.deepEqual(names(10), ['Boise', 'Eagle', 'Meridian']); assert.deepEqual(names(40), ['Boise', 'Eagle', 'Kuna', null, 'Meridian', 'Nampa']);
+  assert.deepEqual(names(10), ['Boise', 'Eagle', 'Meridian']); assert.deepEqual(names(40), ['Boise', 'Eagle', 'Kuna', null, null, 'Meridian', 'Nampa']);
   assert.equal(near({ custom: true, lat: 45, lng: -116 }, { ...boise, radius: 40 }), false);
   const c = coverage(boise, 40, builtins()), how = n => c.find(x => x.city === n)?.how;
   assert.deepEqual(['Boise', 'Eagle', 'Kuna', 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Emmett'].map(how), ['auto', 'auto', 'auto', 'report', 'report', 'part', 'part', 'none']);
+  assert.ok(['Boise', 'Meridian', 'Nampa', 'Caldwell', 'Eagle', 'Kuna', 'Star', 'Middleton', 'Garden City'].every(n => c.find(x => x.city === n)?.plans), 'every main city has at least one automatic source');
   assert.equal(coverage(boise, 40, []).find(x => x.city === 'Star').how, 'blocked');
 });
 test('scans by itself once every 24 hours', async () => {
@@ -185,4 +186,15 @@ test('A name cut short in a report gets the phone and full name of the one compa
   const { fillPhones } = await import('../public/core.js'), lead = (company, phone) => ({ contacts: [{ company, phone }] });
   const l = fillPhones([lead('SAMPLE CONSTRUCTION LLC', '(208) 555-0101'), lead('SAMPLE CONSTRUCTIO'), lead('EXAMPLE BUILDERS EAST', '(208) 555-0102'), lead('EXAMPLE BUILDERS WEST', '(208) 555-0103'), lead('EXAMPLE BUILDERS')]).map(x => x.contacts[0]);
   assert.deepEqual([l[1].company, l[1].phone, l[1].borrowed], ['SAMPLE CONSTRUCTION LLC', '(208) 555-0101', true]); assert.equal(l[4].phone, undefined);
+});
+test('A new development becomes an early lead with its city, size and place', async () => {
+  const { scanSource } = await import('../lib/sources.js'), s = builtins().find(x => x.plans), real = globalThis.fetch;
+  const t = Date.now() - 100 * 864e5;
+  globalThis.fetch = async u => new Response(JSON.stringify(String(u).includes('/query') ? { features: [{ attributes: { projectid: 'SPP26-X', dev_name: 'Sample Ridge', agency: 'City of Caldwell', appdate: t, type: 'Preliminary Plat', status: 'Pending', resunits_total: 127, commerciallots: 0 }, geometry: { rings: [[[-116.7, 43.6], [-116.6, 43.6], [-116.6, 43.7], [-116.7, 43.7], [-116.7, 43.6]]] } }] }
+    : { geometryType: 'esriGeometryPolygon', objectIdField: 'objectid', fields: ['projectid', 'type', 'dev_name', 'status', 'agency'].map(name => ({ name, type: 'esriFieldTypeString' })).concat({ name: 'appdate', type: 'esriFieldTypeDate' }) }));
+  try {
+    const [l] = await scanSource(s, Date.now() - 5 * 864e5, { lat: 43.615, lng: -116.202, radius: 40 });
+    assert.deepEqual([l.city, l.desc, l.stage, l.lat, l.lng, l.planned], ['Caldwell', 'Sample Ridge: 127 new homes planned', 'upcoming', 43.65, -116.65, true]);
+    const { timing } = await import('../public/core.js'); assert.equal(timing(l).label, 'Early plans');
+  } finally { globalThis.fetch = real; }
 });

@@ -133,11 +133,21 @@ function banner() {
   if (l && l.tried && !l.ok) return '<div class="note bad"><b>The last scan could not read any permit sites.</b><a href="#setup">See why</a></div>';
   return '';
 }
+// One look answers "did every city work?"
+const MAIN = ['Boise', 'Meridian', 'Nampa', 'Caldwell', 'Eagle', 'Kuna', 'Star', 'Middleton', 'Garden City'];
+const mainCities = () => MAIN.map(m => S.coverage.find(c => c.city === m)).filter(c => c && c.name.endsWith(', ID'));
+const cityLeads = c => S.all.filter(l => l.city?.toLowerCase() === c.city.toLowerCase()).length;
+const cityState = c => c.how === 'auto' ? (c.count == null ? ['wait', 'Waiting for its first scan'] : ['ok', 'Working']) : c.how === 'error' ? ['bad', 'Last scan failed'] : c.how === 'report' ? (!c.newest ? ['add', 'Needs its report'] : stale(c) ? ['add', 'Needs a newer report'] : ['ok', 'Report is current']) : c.how === 'part' ? ['part', 'Partly covered'] : ['off', 'Not covered'];
+function cityStrip() {
+  const all = mainCities(); if (!all.length) return '';
+  const l = S.lastScan;
+  return `<section class="cities" aria-label="City check"><div class="sm"><b>City check</b> <span class="mid">${S.scan.running ? 'Scanning now' : l ? `Last scan ${clock(l.at)}` : 'Not scanned yet'}</span> <a href="#setup">Details</a></div><ul>${all.map(c => { const [k, t] = cityState(c); return `<li class="${k}"><b>${esc(c.city)}</b> ${cityLeads(c)}<span>${t}</span></li>`; }).join('')}</ul></section>`;
+}
 function leadsView() {
   const s = S.settings;
   if (!s.place) { main.innerHTML = `<div class="empty" style="margin-top:8vh"><img src="${preview?.logo || 'logo.svg'}" alt=""><h1>Where do you work?</h1><p class="mid">Set your location and how far you'll drive. Sparrow finds the permit offices in that circle and pulls in the jobs.</p><button class="btn main" data-do="area">${I.pin}Set my area</button></div>`; return; }
   main.innerHTML = `<div class="top"><div class="bar"><h1 class="grow">Leads</h1><button class="btn areabtn" data-do="area">${I.pin}${esc(s.place.name)}, ${s.radius} mi</button><button class="btn main" data-do="scan" id="scanbtn">${I.scan}<span></span></button></div>
-  <div id="banner"></div>
+  <div id="banner"></div><div id="cities"></div>
   <div class="bar"><label class="search">${I.find}<input id="q" type="search" aria-label="Search permits" placeholder="Search: concrete, demolition, a street, a builder" value="${esc(filters.q)}"></label><button class="btn only-m" data-do="filters">${I.filt}Filters<span id="fcount"></span></button></div>
   <div class="bar"><span id="stages"></span><span class="grow"></span><select id="sort" aria-label="Sort by" style="width:auto">${[['score', 'Best first'], ['new', 'Newest'], ['value', 'Highest value'], ['near', 'Closest']].map(([k, t]) => `<option value="${k}" ${k === filters.sort ? 'selected' : ''}>${t}</option>`).join('')}</select>${seg('layout', layout, [['list', 'List'], ['map', 'Map']])}</div></div>
   <div class="cols"><aside class="filters side" aria-label="Filters">${filterPanel()}</aside><div id="list"></div></div>`;
@@ -150,7 +160,7 @@ function list() {
   const base = S.all.filter(l => match(l, filters, true)), n = k => base.filter(l => l.stage === k).length, f = filters;
   const rows = base.filter(l => f.stage === 'all' || l.stage === f.stage).sort(SORT[f.sort] || SORT.score);
   $('#stages').innerHTML = seg('stage', f.stage, [['all', 'All', base.length], ['upcoming', 'Upcoming', n('upcoming')], ['awarded', 'Awarded', n('awarded')]]);
-  $('#banner').innerHTML = banner();
+  $('#banner').innerHTML = banner(); $('#cities').innerHTML = cityStrip();
   const on = f.work.length + ['min', 'prop', 'has', 'days', 'city'].filter(k => f[k]).length; $('#fcount').textContent = on ? ` (${on})` : '';
   const b = $('#scanbtn'); b.disabled = S.scan.running; b.title = S.lastScan ? `Last scan ${clock(S.lastScan.at)}` : ''; $('span', b).textContent = S.scan.running ? 'Scanning' : 'Scan now';
   if (map) { map.remove(); map = null; }
@@ -226,10 +236,10 @@ function drawLead() {
   ${cs.map((k, i) => `<div class="contact"><div><b>${esc(k.name || k.company)}</b> <span class="mid sm">${ROLE[k.role]}</span>${k.name && k.company ? `<div class="mid">${esc(k.company)}</div>` : ''}${k.phone ? `<div class="ph">${k.phone}</div>${k.borrowed ? '<div class="mid sm">From another permit by this company</div>' : ''}` : ''}${k.email ? `<div>${esc(k.email)}</div>` : ''}${!k.phone && !k.email ? '<div class="mid sm">No phone or email on the permit</div>' : ''}</div>${c.dnc || (!k.phone && !k.email) ? '' : `<div class="act">${k.phone ? `<a class="btn main" href="${tel(k)}" data-reach="call" data-id="${esc(l.id)}">${I.call}Call</a>` : ''}${k.email ? `<a class="btn ${k.phone ? '' : 'main'}" href="${esc(mailto(l, k))}" data-reach="email" data-id="${esc(l.id)}">${I.mail}Email</a>` : ''}</div>`}</div>`).join('') || (l.detail === 'pending' || l.detail === 'manual' ? '' : '<p class="mid">The city did not list a contact on this permit.</p>')}
   ${pasteBox(l, cs)}
   <div class="row"><a class="btn" href="${esc(g)}" target="_blank" rel="noopener">${I.find}Look up number</a><button class="btn" data-do="contact">Add phone or email</button></div></section>
-  ${c.dnc || !cs.some(k => k.phone) ? '' : `<section><h2>What to say</h2><p class="say">${esc(fill(`Hi, is this {first}? This is {me} with {company}. I saw the permit for {address} and wanted to ask: do you have {service} lined up for that job yet?`.replace('is this {first}', b?.name ? 'is this {first}' : 'how are you'), l, b))}</p></section>`}
+  ${c.dnc || !cs.some(k => k.phone) ? '' : `<section><h2>What to say</h2><p class="say">${esc(fill(`Hi, is this {first}? This is {me} with {company}. I saw the ${l.planned ? 'plans' : 'permit'} for {address} and wanted to ask: do you have {service} lined up for that job yet?`.replace('is this {first}', b?.name ? 'is this {first}' : 'how are you'), l, b))}</p></section>`}
   <section class="log" id="log">${logForm(l.id)}</section>
   <section><h2>History</h2>${acts.length ? `<ul class="tl">${acts.map(a => `<li><b>${OUTCOMES[a.outcome]?.[0] || 'Note'}</b> <span class="mid sm">${new Date(a.ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>${a.note ? `<p>${esc(a.note)}</p>` : ''}${a.followUp ? `<p class="sm mid">Follow up ${niceDay(a.followUp)}</p>` : ''}</li>`).join('')}</ul>` : '<p class="mid">Nothing logged yet. Calls, emails and notes you save show up here.</p>'}</section>
-  <section><h2>Permit</h2>${l.desc && l.desc.length > 120 ? `<p>${esc(l.desc)}</p>` : ''}<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl><div class="row">${/^https:/.test(l.link || '') ? `<a class="btn" href="${esc(l.link)}" target="_blank" rel="noopener">Official record</a>` : ''}<a class="btn" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where(l) + ' ' + (l.zip || ''))}" target="_blank" rel="noopener">${I.pin}Directions</a></div></section>
+  <section><h2>Permit</h2>${l.desc && l.desc.length > 120 ? `<p>${esc(l.desc)}</p>` : ''}<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl><div class="row">${/^https:/.test(l.link || '') ? `<a class="btn" href="${esc(l.link)}" target="_blank" rel="noopener">Official record</a>` : ''}<a class="btn" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(l.planned ? `${l.lat},${l.lng}` : where(l) + ' ' + (l.zip || ''))}" target="_blank" rel="noopener">${I.pin}Directions</a></div></section>
   <section class="row"><button class="link" data-do="dnc">${c.dnc ? 'Allow contact again' : 'Mark do not contact'}</button><button class="link mid" data-do="hide">${c.hidden ? 'Show in leads again' : 'Hide this lead'}</button></section></div>`;
 }
 const patch = async (id, b) => { S.crm[id] = await api('PATCH', 'crm', { leadId: id, ...b }); hydrate(S); };
@@ -257,10 +267,10 @@ const RADII = [10, 40, 100];
 const shortDay = d => new Date(d + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const stale = c => !c.newest || Date.now() - Date.parse(c.newest) > 14 * DAY;
 function coverRow(c) {
-  const land = c.county ? `${c.county} permits around ${c.city} are scanned daily` : '';
+  const land = [c.county && `${c.county} permits around ${c.city}`, c.plans && 'new developments'].filter(Boolean).join(' and '), daily = land && `${land[0].toUpperCase()}${land.slice(1)} are scanned daily`;
   const [chip, cls, text] = c.how === 'auto' ? ['Scanned daily', 'start', `${c.count == null ? 'Not scanned yet' : `${c.count} permits at the last scan`}${c.feed && c.newest ? `, up to ${shortDay(c.newest)}` : ''}${c.manualContact ? '. You open the permit page to get the contact' : ''}`]
-    : c.how === 'error' ? ['Problem', 'due', c.note] : c.how === 'report' ? ['You add the report', 'hot', `${c.newest ? `Permits up to ${shortDay(c.newest)}${stale(c) ? '. Time for a newer report' : ''}` : 'No report added yet'}${land ? `. ${land}` : ''}`]
-    : c.how === 'part' ? ['Partly', 'hot', [c.note, land].filter(Boolean).join('. ')] : ['Not readable', '', c.note];
+    : c.how === 'error' ? ['Problem', 'due', c.note] : c.how === 'report' ? ['You add the report', 'hot', `${c.newest ? `Permits up to ${shortDay(c.newest)}${stale(c) ? '. Time for a newer report' : ''}` : 'No report added yet'}${daily ? `. ${daily}` : ''}`]
+    : c.how === 'part' ? ['Partly', 'hot', [c.note, daily].filter(Boolean).join('. ')] : ['Not readable', '', c.note];
   return `<div class="src"><div><b>${esc(c.name)}</b> <span class="chip ${cls}">${chip}</span><div class="sm mid">${c.dist} mi. ${esc(text)}</div></div>${c.how === 'report' ? `<button class="btn ${stale(c) ? 'main' : ''}" data-report="${esc(c.report)}">Add report</button>` : c.ask ? `<button class="btn" data-ask="${esc(c.city)}">Ask for permits</button>` : ''}</div>`;
 }
 // Permit lists are public records, so a closed website is not the end of the road: the city has to answer a request.
@@ -284,7 +294,7 @@ function setupView() {
   <section><h2>Your business</h2><label class="f">What you sell<select data-s="service">${Object.entries(SERVICES).map(([k, [t]]) => `<option value="${k}" ${k === s.service ? 'selected' : ''}>${t}</option>`).join('')}</select></label><p class="sm mid">Puts the jobs most likely to need you at the top.</p>
   <label class="f">Company name<input data-s="company" value="${esc(s.company)}" autocomplete="organization"></label><label class="f">Your name<input data-s="me" value="${esc(s.me)}" autocomplete="name"></label></section>
   <section><h2>Email you send</h2><label class="f">Subject<input data-s="emailSubject" value="${esc(s.emailSubject || SUBJECT)}"></label><label class="f">Message<textarea data-s="emailBody" style="min-height:210px">${esc(s.emailBody || BODY)}</textarea></label><p class="sm mid">Sparrow fills in {first}, {address}, {work}, {service}, {me} and {company}. US rules for sales email call for your mailing address and an easy way to opt out, so add both.</p></section></div>
-  <div class="stack" style="gap:34px"><section><h2>Cities within ${s.radius} miles</h2><p>Sparrow gets all or some permits for <b>${can} of ${cov.length}</b>.</p><div>${known.map(coverRow).join('')}</div>
+  <div class="stack" style="gap:34px"><section><h2>Cities within ${s.radius} miles</h2><p>${mainCities().length ? `The main Treasure Valley cities come first. ` : ''}Sparrow gets all or some permits for <b>${can} of ${cov.length}</b> places.</p><div>${[...mainCities(), ...known.filter(c => !mainCities().includes(c))].map(coverRow).join('')}</div>
   ${none.length ? `<details><summary>${none.length} more with no permit site Sparrow knows of</summary><p class="sm mid" style="margin-top:8px">${none.map(c => esc(c.city)).join(', ')}. If one of them has an online permit search, add its address below.</p></details>` : ''}</section>
   <section><h2>Permit offices scanned</h2><div>${srcs.map(x => `<div class="src"><div><b>${esc(x.name)}</b><div class="sm" style="color:${x.error ? 'var(--bad)' : 'var(--mid)'}">${x.off ? 'Off' : x.error ? esc(x.error) : x.lastOk ? `${x.count} permits, read ${clock(x.lastAt)}` : 'Not read yet'}</div></div><div class="row">${x.custom ? `<button class="link mid" data-rmsrc="${esc(x.id)}">Remove</button>` : ''}<button class="btn" data-src="${esc(x.id)}" data-off="${x.off ? '' : 1}">${x.off ? 'Turn on' : 'Turn off'}</button></div></div>`).join('') || '<p class="mid">None yet. They show up after the first scan.</p>'}</div>${(l?.notes || []).map(n => `<p class="sm" style="color:var(--bad)">${esc(n)}</p>`).join('')}
   <form id="addsrc" class="stack"><label class="f">Add a permit office by web address<input name="url" type="url" required placeholder="https://permits.yourcity.gov/CitizenAccess/"></label><p class="sm mid">Works with Accela, Socrata and ArcGIS sites that allow software.</p><button class="btn">Add office</button></form></section></div></div>`;

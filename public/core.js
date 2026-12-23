@@ -80,6 +80,7 @@ export function timing(lead, now = Date.now()) {
     if (d <= 45) return { key: 'start', label: 'Just underway', pts: 28 };
     return { key: 'late', label: 'Well underway', pts: 10 };
   }
+  if (lead.planned) return { key: 'plan', label: 'Early plans', pts: 16 }; // months away from needing anyone on site
   const d = daysSince(lead.applied, now) ?? 45;
   if (d <= 10) return { key: 'hot', label: 'Just filed', pts: 36 };
   if (d <= 45) return { key: 'hot', label: 'Choosing help', pts: 40 };
