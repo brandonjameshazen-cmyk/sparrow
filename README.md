@@ -1,1 +1,76 @@
-# sparrow
+# Sparrow
+
+Finds building permits around you and helps you reach the people behind them while they are still hiring.
+
+## Run it
+
+Needs Node 22.13 or newer.
+
+    npm install      # only if the node_modules folder is missing
+    npm start        # your own copy, http://localhost:4321
+    npm run demo     # the same app with made-up permits
+    npm test
+
+## Put it online (one link for computer and phone)
+
+Sparrow is one small server. Run the Dockerfile on any host that keeps a disk (Render, Railway, Fly, a VPS).
+`render.yaml` sets it up on Render. Set `SPARROW_PASSWORD`; Sparrow refuses to run on a network without one.
+Then open the link on your phone and choose Add to Home Screen.
+
+| Setting | Meaning |
+| --- | --- |
+| `SPARROW_PASSWORD` | Sign-in password. Required online. |
+| `SPARROW_DB` | Where the database file lives. Back this file up. |
+| `PORT`, `HOST` | Where to listen. |
+
+## Radius and daily scan
+
+- Pick 10, 40 or 100 miles in Settings. The center starts at Boise and can be changed.
+- Only permit offices inside the circle are contacted. The radius stays until you change it.
+- One automatic scan every 24 hours, plus Scan now. If the server was off, it catches up when it starts.
+- Settings lists every city in the circle and whether Sparrow can read it.
+
+## Treasure Valley sources
+
+| Place | How |
+|---|---|
+| Boise, some Garden City | Scanned daily. Contacts are on permit pages only people can open |
+| Eagle | Weekly report, picked up by the daily scan |
+| Kuna | Monthly report, picked up by the daily scan |
+| Canyon County (land outside city limits) | Live county permit map, scanned daily |
+| Meridian, Nampa | You add their PDF reports |
+| Star, Middleton, Caldwell | Closed to software. Settings has a ready public records request |
+
+Sparrow does not get around sites that block software.
+
+## Meridian and Nampa
+
+Meridian and Nampa post issued permits as PDFs, but their websites do not let software browse for them. So the daily scan cannot fetch them.
+In Settings, press Add report, find the newest PDF, and add it. A Meridian PDF can also be added by its link.
+Permits already loaded are not duplicated. These permits are already issued, so they show under Awarded.
+Nampa reports have no phone numbers. If the same company listed a phone on another permit, Sparrow carries it over and says so.
+
+## How scanning works
+
+1. Finds permit offices in your circle: the built-in list (`data/portals.json`), then the Socrata and ArcGIS public directories.
+2. Reads each one. First visit looks back 60 days (21 on Accela sites). Later scans read only the last few days, and Accela sites get one full re-read a day.
+3. Opens up to 40 of the best Accela permits per scan to get names, phones and emails. Others are opened when you click them.
+
+There are no AI or paid data calls, so scanning uses no Claude credits. Offices Sparrow can't find by itself can be added in Setup by web address.
+"Awarded" means the permit was issued. "Upcoming" means filed and still in review.
+
+## Limits
+
+- Many cities do not publish phone or email. Sparrow shows what is there and links to a number lookup.
+- Cities that only publish PDFs, or use other software (EnerGov, eTRAKiT, OpenGov), are not read yet.
+- Some cities (Boise is one) put a humans-only check on individual permit pages. Sparrow does not get around it: it reads the open search, and you open the page and paste it to fill in the contact.
+- Accela has no open API, so that scanner depends on the layout of the site and can break when it changes. It obeys robots.txt. Check each site's terms.
+- One password, one shared workspace. No separate customer accounts.
+- Alerts appear while Sparrow is open. It does not send push messages when closed.
+- Rules on sales calls and email (Do Not Call, CAN-SPAM, state law) are yours to follow. Use "Do not contact" when asked.
+
+Map data © OpenStreetMap contributors. ZIP data from the `zipcodes` package (BSD).
+
+## Map data
+
+The built-in Treasure Valley map (`public/map-id.json`) and street index (`data/streets-id.json`) come from Overture Maps, using OpenStreetMap data, © OpenStreetMap contributors, under the ODbL.

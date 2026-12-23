@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: sparrow
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: SPARROW_PASSWORD
+        sync: false
+    disk:
+      name: sparrow-data
+      mountPath: /data
+      sizeGB: 1

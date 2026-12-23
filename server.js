@@ -1,0 +1,159 @@
+import http from 'node:http';
+import { randomBytes, createHmac, timingSafeEqual, createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { extname, join, normalize as norm, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, fillPhones } from './public/core.js';
+import { openDb } from './lib/db.js';
+import { makeScanner, EVERY } from './lib/scan.js';
+import { searchPlaces, nearestPlace, coverage } from './lib/places.js';
+import { sourceFromUrl, builtins } from './lib/sources.js';
+import { phone, email, toNumber } from './lib/normalize.js';
+import { parseDetail } from './lib/accela.js';
+import { readReport } from './lib/reports.js';
+import { get } from './lib/net.js';
+
+const ROOT = fileURLToPath(new URL('.', import.meta.url)), PUB = join(ROOT, 'public');
+const PORT = +(process.env.PORT || 4321), PASSWORD = process.env.SPARROW_PASSWORD || '';
+const HOST = process.env.HOST || (PASSWORD ? '0.0.0.0' : '127.0.0.1');
+if (!PASSWORD && !/^(127\.0\.0\.1|localhost|::1)$/.test(HOST)) {
+  console.error('Set SPARROW_PASSWORD before putting Sparrow on a network. It holds your customer notes.'); process.exit(1);
+}
+const db = openDb(process.env.SPARROW_DB || join(ROOT, 'storage', 'sparrow.db'));
+if (process.env.SPARROW_DEMO === '1') (await import('./lib/demo.js')).seed(db);
+
+const RADII = [10, 40, 100];
+const nearest = r => RADII.reduce((a, b) => Math.abs(b - r) < Math.abs(a - r) ? b : a);
+const DEFAULTS = { place: { name: 'Boise, ID', lat: 43.615, lng: -116.202 }, radius: 40, service: 'dumpster', company: '', me: '', saved: [], emailSubject: '', emailBody: '' };
+const settings = () => { const { every, ...s } = { ...DEFAULTS, ...db.get('settings', {}) }; s.place ||= DEFAULTS.place; s.radius = nearest(s.radius); return s; };
+const scanner = makeScanner(db, settings);
+for (const b of builtins()) if (b.kind === 'report' && !db.sources().some(s => s.id === b.id)) db.putSource(b);
+let secret = db.get('secret'); if (!secret) db.set('secret', secret = randomBytes(32).toString('hex'));
+const token = () => createHmac('sha256', secret).update(createHash('sha256').update(PASSWORD).digest()).digest('hex');
+const same = (a, b) => { const h = x => createHash('sha256').update(String(x)).digest(); return timingSafeEqual(h(a), h(b)); };
+const authed = req => !PASSWORD || same((req.headers.cookie || '').match(/(?:^|; )sparrow=([a-f0-9]+)/)?.[1] || '', token());
+let fails = [];
+
+const bad = (m, c = 400) => Object.assign(new Error(m), { code: c });
+const str = (v, n = 200) => String(v ?? '').trim().slice(0, n);
+const day = v => { if (v == null || v === '') return null; if (!/^\d{4}-\d\d-\d\d$/.test(v) || !Number.isFinite(Date.parse(v))) throw bad('That date is not valid'); return v; };
+const needLead = id => db.lead(id) || (() => { throw bad('That permit is no longer here', 404); })();
+
+async function importReport(bytes) {
+  const r = await readReport(bytes, db.sources()); let added = 0;
+  db.tx(() => { for (const l of r.leads) if (db.saveLead(l) === 'new') added++; });
+  const src = db.sources().find(s => s.id === r.src.id);
+  db.putSource({ ...src, newest: [src.newest, r.to].filter(Boolean).sort().at(-1), lastAt: Date.now() });
+  return { city: r.city, count: r.leads.length, added, from: r.from, to: r.to };
+}
+
+const api = {
+  'GET /api/state': (_, u, crm = db.crm(), s = settings(), sources = db.sources()) => ({
+    settings: s, coverage: coverage(s.place, s.radius, sources), nextScan: (db.get('lastScan')?.at || Date.now()) + EVERY, leads: fillPhones(groupJobs(db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10)).filter(l => l.stage !== 'closed' || crm[l.id]), crm).slice(0, 8000)), crm, activities: db.activities(),
+    sources, scan: scanner.status, lastScan: db.get('lastScan'), seenAt: db.get('seenAt', 0), demo: process.env.SPARROW_DEMO === '1', locked: !!PASSWORD,
+  }),
+  'GET /api/status': () => ({ scan: scanner.status, lastScan: db.get('lastScan') }),
+  'GET /api/places': (_, u) => u.searchParams.has('lat') ? [nearestPlace(+u.searchParams.get('lat'), +u.searchParams.get('lng'))].filter(Boolean) : searchPlaces(u.searchParams.get('q')),
+  'PUT /api/settings': b => {
+    const s = settings();
+    if (b.place) { if (!(Math.abs(b.place.lat) <= 90 && Math.abs(b.place.lng) <= 180)) throw bad('Pick a place from the list'); s.place = { name: str(b.place.name), lat: +b.place.lat, lng: +b.place.lng }; }
+    if (b.radius != null) { if (!RADII.includes(+b.radius)) throw bad('Pick 10, 40 or 100 miles'); s.radius = +b.radius; }
+    if (b.service in SERVICES) s.service = b.service;
+    for (const k of ['company', 'me', 'emailSubject']) if (b[k] != null) s[k] = str(b[k]);
+    if (b.emailBody != null) s.emailBody = str(b.emailBody, 4000);
+    if (Array.isArray(b.saved)) s.saved = b.saved.slice(0, 30).map(x => ({ name: str(x.name, 60), filters: x.filters && typeof x.filters === 'object' ? x.filters : {} }));
+    db.set('settings', s); return s;
+  },
+  'POST /api/scan': () => { scanner.run(); return { scan: scanner.status }; },
+  'POST /api/seen': () => { db.set('seenAt', Date.now()); return {}; },
+  'POST /api/activity': b => {
+    needLead(b.leadId);
+    if (!(b.outcome in OUTCOMES)) throw bad('Pick what happened');
+    const a = { leadId: b.leadId, ts: Date.now(), kind: ['call', 'email', 'note'].includes(b.kind) ? b.kind : 'note', outcome: b.outcome, note: str(b.note, 4000), who: str(b.who) };
+    if ('followUp' in b) a.followUp = day(b.followUp);
+    return db.tx(() => { const c = applyActivity(db.crmOne(b.leadId) || {}, a); db.putCrm(b.leadId, c); a.id = db.addActivity(a); return { crm: c, activity: a }; });
+  },
+  'PATCH /api/crm': b => {
+    needLead(b.leadId);
+    const c = { status: 'new', ...db.crmOne(b.leadId) };
+    if (b.status in PIPELINE) c.status = b.status;
+    if ('followUp' in b) c.followUp = day(b.followUp);
+    for (const k of ['dnc', 'hidden', 'saved']) if (k in b) c[k] = !!b[k];
+    if (b.contact) {
+      const p = phone(b.contact.phone), e = email(b.contact.email);
+      if (b.contact.phone && !p) throw bad('Enter a 10-digit phone number');
+      if (b.contact.email && !e) throw bad('That email address is not complete');
+      c.contact = { role: 'added', name: str(b.contact.name), company: str(b.contact.company), phone: p, email: e };
+    }
+    db.putCrm(b.leadId, c); return c;
+  },
+  'POST /api/enrich': async b => { needLead(b.leadId); return scanner.enrichLead(b.leadId); },
+  'POST /api/parse': b => {
+    needLead(b.leadId);
+    const d = parseDetail(str(b.text, 150000), { toNumber, phone, email });
+    if (!d.contacts.some(c => c.phone || c.email || c.name)) throw bad('No contact found in that text. Copy the whole permit page, or add the contact by hand.');
+    return scanner.apply(b.leadId, d);
+  },
+  'POST /api/report-link': async b => {
+    const { bytes } = await get(str(b.url, 600), { raw: true, max: 15e6 });
+    return importReport(bytes);
+  },
+  'POST /api/sources': async b => { const s = await sourceFromUrl(str(b.url, 600), settings().place); if (b.name) s.name = str(b.name, 80); db.putSource(s); return s; },
+  'PATCH /api/sources': b => { const s = db.sources().find(x => x.id === b.id); if (!s) throw bad('Not found', 404); s.off = !!b.off; db.putSource(s); return s; },
+  'DELETE /api/sources': b => { const s = db.sources().find(x => x.id === b.id); if (!s?.custom) throw bad('Only portals you added can be removed. Switch this one off instead.'); db.delSource(b.id); return {}; },
+};
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+const SEC = {
+  'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'DENY',
+  'content-security-policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+};
+const send = (req, res, code, body, headers = {}) => {
+  let b = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  if (b.length > 1400 && /text|json|svg|manifest/.test(headers['content-type'] || '') && /gzip/.test(req.headers['accept-encoding'] || '')) { b = gzipSync(b); headers['content-encoding'] = 'gzip'; }
+  res.writeHead(code, { ...SEC, ...headers, 'content-length': b.length }); res.end(req.method === 'HEAD' ? undefined : b);
+};
+const json = (req, res, code, o, h = {}) => send(req, res, code, JSON.stringify(o), { 'content-type': 'application/json', 'cache-control': 'no-store', ...h });
+
+async function body(req) {
+  if (!/^application\/json/.test(req.headers['content-type'] || '')) throw bad('Expected JSON', 415);
+  let s = ''; for await (const c of req) { s += c; if (s.length > 2e5) throw bad('Too large', 413); }
+  try { const o = JSON.parse(s || '{}'); if (!o || typeof o !== 'object') throw 0; return o; } catch { throw bad('Could not read that request'); }
+}
+
+export const server = http.createServer(async (req, res) => {
+  try {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/healthz') return send(req, res, 200, 'ok', { 'content-type': 'text/plain' });
+    if (u.pathname === '/api/login' && req.method === 'POST') {
+      fails = fails.filter(t => t > Date.now() - 900000);
+      if (fails.length >= 20) throw bad('Too many tries. Wait 15 minutes.', 429);
+      if (!PASSWORD || !same((await body(req)).password, PASSWORD)) { fails.push(Date.now()); throw bad('That password is not right', 401); }
+      const https = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+      return json(req, res, 200, {}, { 'set-cookie': `sparrow=${token()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${https}` });
+    }
+    if (u.pathname.startsWith('/api/')) {
+      if (!authed(req)) throw bad('Sign in first', 401);
+      if (u.pathname === '/api/report' && req.method === 'POST') {
+        if (req.headers['content-type'] !== 'application/pdf') throw bad('Choose a PDF file', 415);
+        const parts = []; let n = 0;
+        for await (const c of req) { n += c.length; if (n > 15e6) throw bad('That file is over 15 MB', 413); parts.push(c); }
+        return json(req, res, 200, await importReport(Buffer.concat(parts)));
+      }
+      const fn = api[`${req.method} ${u.pathname}`]; if (!fn) throw bad('Not found', 404);
+      return json(req, res, 200, await fn(req.method === 'GET' ? null : await body(req), u));
+    }
+    if (!/^(GET|HEAD)$/.test(req.method)) throw bad('Not allowed', 405);
+    let f = norm(join(PUB, decodeURIComponent(u.pathname)));
+    if (f !== PUB && !f.startsWith(PUB.endsWith(sep) ? PUB : PUB + sep)) throw bad('Not found', 404);
+    if (u.pathname === '/') f = join(PUB, 'index.html');
+    let data; try { if (!statSync(f).isFile()) throw 0; data = readFileSync(f); } catch { throw bad('Not found', 404); }
+    send(req, res, 200, data, { 'content-type': MIME[extname(f)] || 'application/octet-stream', 'cache-control': /vendor|icons/.test(f) ? 'public, max-age=604800' : 'no-cache' });
+  } catch (e) {
+    if (!e.code || typeof e.code !== 'number') { if (!/URI|URL/.test(e.message)) console.error(e.message); e = bad(e.message || 'Something went wrong', 400); }
+    if (!res.headersSent) json(req, res, e.code, { error: e.message }); else res.end();
+  }
+});
+server.listen(PORT, HOST, () => console.log(`Sparrow is running at http://localhost:${server.address().port}`));
+if (process.env.SPARROW_DEMO !== '1') setInterval(scanner.tick, 60000).unref();

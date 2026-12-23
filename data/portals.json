@@ -1,0 +1,15 @@
+[
+  {"kind":"socrata","name":"Austin, TX","host":"data.austintexas.gov","dataset":"3syk-w9eu","lat":30.267,"lng":-97.743,"state":"TX"},
+  {"kind":"socrata","name":"New York City (approved)","host":"data.cityofnewyork.us","dataset":"rbx6-tga4","lat":40.713,"lng":-74.006,"state":"NY"},
+  {"kind":"socrata","name":"New York City (filings)","host":"data.cityofnewyork.us","dataset":"w9ak-ipjd","lat":40.713,"lng":-74.006,"state":"NY"},
+  {"kind":"socrata","name":"Chicago, IL","host":"data.cityofchicago.org","dataset":"ydr8-5enu","lat":41.878,"lng":-87.63,"state":"IL","city":"Chicago"},
+  {"kind":"socrata","name":"San Francisco, CA","host":"data.sfgov.org","dataset":"i98e-djp9","lat":37.775,"lng":-122.419,"state":"CA","city":"San Francisco"},
+  {"kind":"socrata","name":"Seattle, WA","host":"data.seattle.gov","dataset":"76t5-zqzr","lat":47.606,"lng":-122.332,"state":"WA","city":"Seattle"},
+  {"kind":"socrata","name":"Cincinnati, OH","host":"data.cincinnati-oh.gov","dataset":"uhjb-xac9","lat":39.103,"lng":-84.512,"state":"OH","city":"Cincinnati"},
+  {"kind":"accela","name":"Boise, ID","base":"https://permits.cityofboise.org/CitizenAccess","module":"Building","lat":43.615,"lng":-116.202,"state":"ID","city":"Boise"},
+  {"kind":"feed","feed":"eagle","name":"Eagle weekly reports","city":"Eagle","state":"ID","lat":43.6954,"lng":-116.354,"home":"https://www.cityofeagle.org/1863/Building-Permit-Reports"},
+  {"kind":"feed","feed":"kuna","name":"Kuna monthly reports","city":"Kuna","state":"ID","lat":43.4918,"lng":-116.4201,"home":"https://kunacity.id.gov/242/Building-Permit-Reports"},
+  {"kind":"arcgis","name":"Canyon County permits","layer":"https://maps.canyoncounty.id.gov/arcgisserver/rest/services/DSD/Building_Permits_NEW_2023/FeatureServer/1","home":"https://www.canyoncounty.id.gov/building-department/","state":"ID","city":null,"county":"Canyon County","covers":["Middleton","Caldwell","Nampa","Star","Parma","Wilder","Melba","Greenleaf","Notus"],"lat":43.63,"lng":-116.69,"map":{"no":"BP_PermitNumber","type":"BP_Classficiation","desc":"BP_ProjectInfo","status":"BP_Status","applied":"BP_ReceivedDate","issued":"PermitIssuedDate","value":"BP_BuildValuation","address":"BP_Address","contractor":"BP_Contractor"},"quiet":["Active"]},
+  {"kind":"report","report":"meridian","name":"Meridian permit reports","city":"Meridian","state":"ID","lat":43.6121,"lng":-116.3915,"find":"site:meridiancity.org \"building permits for the month\"","byLink":true},
+  {"kind":"report","report":"nampa","name":"Nampa permit reports","city":"Nampa","state":"ID","lat":43.5407,"lng":-116.5635,"find":"site:cityofnampa.us \"permit activity report\"","byLink":false}
+]

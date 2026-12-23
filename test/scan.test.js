@@ -1,0 +1,188 @@
+// Runs the real scanner and server against stand-ins for the three kinds of permit site.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+process.env.SPARROW_ALLOW_LOCAL = '1';
+const { scanSource, enrich } = await import('../lib/sources.js');
+const { openDb } = await import('../lib/db.js');
+const { stageOf, workTags, applyActivity, scoreLead } = await import('../public/core.js');
+const { searchPlaces } = await import('../lib/places.js');
+const { phone, toDate } = await import('../lib/normalize.js');
+const { assertPublic } = await import('../lib/net.js');
+
+const day = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10), us = n => { const [y, m, d] = day(n).split('-'); return `${m}/${d}/${y}`; };
+const area = { lat: 30.267, lng: -97.743, radius: 40 }, since = Date.now() - 60 * 864e5;
+let srv, base, seen = [];
+const aca = (rows, next) => `<form><input type="hidden" name="__VIEWSTATE" value="abc&amp;1"><input name="ctl00$PlaceHolderMain$generalSearchForm$txtGSStartDate" value=""><input name="ctl00$PlaceHolderMain$generalSearchForm$txtGSEndDate" value="">
+<table id="ctl00_PlaceHolderMain_dgvPermitList_gdvPermitList">${rows.map((r, i) => `<tr class="ACA_TabRow_${i % 2 ? 'Even' : 'Odd'}"><td><span id="x_ctl0${i}_lblUpdatedTime">${r[0]}</span></td><td><a id="x_ctl0${i}_hlPermitNumber" href="/CA/Cap/CapDetail.aspx?Module=Building&amp;capID1=${i}"><span id="x_ctl0${i}_lblPermitNumber1">${r[1]}</span></a></td><td><span id="x_ctl0${i}_lblType">${r[2]}</span></td><td><span id="x_ctl0${i}_lblAddress">${r[3]}</span></td><td><span id="x_ctl0${i}_lblStatus">In Review</span></td></tr>`).join('')}${next ? `<tr class="ACA_Table_Pages"><td><a href="javascript:__doPostBack('ctl00$PlaceHolderMain$dgvPermitList$gdvPermitList$ctl13$ctl12','')">Next &gt;</a></td></tr>` : ''}</table></form>`;
+
+before(async () => {
+  srv = http.createServer(async (q, r) => {
+    let b = ''; for await (const c of q) b += c;
+    const u = new URL(q.url, 'http://x'), j = o => r.end(JSON.stringify(o));
+    if (u.pathname === '/robots.txt') return r.end('User-agent: *\nDisallow: /private/');
+    if (u.pathname.startsWith('/CA/Cap/CapHome') || u.pathname.startsWith('/private/')) {
+      if (q.method === 'GET') { r.setHeader('set-cookie', 'ASP.NET_SessionId=s1; path=/'); return r.end(aca([])); }
+      const f = new URLSearchParams(b); seen.push([q.headers.cookie, f]);
+      if (f.get('__EVENTTARGET').includes('gdvPermitList')) return r.end(aca([[us(2), 'B-3', 'Residential Addition', '9 Oak St, Austin TX 78704']]));
+      return r.end(aca([[us(1), 'B-1', 'Commercial New Construction', '1 Main St, Austin TX 78701'], [us(1), 'E-2', 'Electrical Permit', '2 Main St, Austin TX 78701']], true));
+    }
+    if (u.pathname.startsWith('/CA/Cap/CapDetail')) return r.end('<h1>Applicant:</h1><div><span>Dana Whitlock</span><br>Cedar Ridge Builders LLC<br>PO Box 9<br>Austin, TX, 78701<br><div>Primary Phone:</div><div>512-555-0143</div><div>E-mail:<a>dana@example.com</a></div></div><h1>Project Description:</h1><div>Demolish old shop and build new office</div><h1>More Details</h1><div>Job Value($):</div><div>$1,250,000.00</div>');
+    if (u.pathname === '/layer/0') return j({ geometryType: 'esriGeometryPoint', maxRecordCount: 2, fields: [['PermitNum', 'S'], ['PermitTypeDesc', 'S'], ['Description', 'S'], ['AppliedDate', 'esriFieldTypeDate'], ['IssuedDate', 'esriFieldTypeDate'], ['EstProjectCost', 'D'], ['ContractorCompanyName', 'S'], ['ContractorPhone', 'S']].map(([name, type]) => ({ name, type })) });
+    if (u.pathname === '/layer/0/query') { seen.push(['gis', u.searchParams]); const o = +u.searchParams.get('resultOffset'); return j({ exceededTransferLimit: !o, features: [{ attributes: { PermitNum: 'G' + o, PermitTypeDesc: 'Pool', Description: 'New pool', AppliedDate: Date.now() - 5 * 864e5, IssuedDate: o ? Date.now() - 864e5 : null, EstProjectCost: 90000, ContractorCompanyName: 'Clearwater', ContractorPhone: '5125550123' }, geometry: { x: -97.7, y: 30.3 } }] }); }
+    r.statusCode = 404; r.end();
+  }).listen(0); await new Promise(r => srv.once('listening', r)); base = `http://localhost:${srv.address().port}`;
+});
+after(() => srv.close());
+
+test('Accela: searches, pages, skips trade permits, reads the contact', async () => {
+  const s = { id: 'a', kind: 'accela', name: 'A', base: base + '/CA', module: 'Building', lat: 30.267, lng: -97.743, state: 'TX' };
+  const leads = await scanSource(s, Date.now() - 3 * 864e5, area);
+  assert.deepEqual(leads.map(l => l.no).sort(), ['B-1', 'B-3']); assert.equal(leads.find(l => l.no === 'B-1').address, '1 Main St'); assert.equal(leads[0].zip.length, 5);
+  assert.match(seen[0][0], /ASP.NET_SessionId=s1/); assert.equal(seen[0][1].get('__VIEWSTATE'), 'abc&1');
+  const d = await enrich(leads[0], s);
+  assert.deepEqual(d.contacts[0], { role: 'applicant', name: 'Dana Whitlock', company: 'Cedar Ridge Builders LLC', phone: '(512) 555-0143', email: 'dana@example.com' });
+  assert.equal(d.value, 1250000); assert.match(d.desc, /Demolish old shop/);
+});
+test('Accela: a site that disallows bots is left alone', () => assert.rejects(scanSource({ id: 'p', kind: 'accela', base: base + '/private', lat: 30, lng: -97 }, since, area), /asks automated tools/));
+test('ArcGIS: asks only for the circle, pages, maps columns', async () => {
+  const l = await scanSource({ id: 'g', kind: 'arcgis', name: 'G', layer: base + '/layer/0' }, since, area);
+  assert.equal(l.length, 2); assert.equal(l[0].contacts[0].phone, '(512) 555-0123'); assert.equal(l[0].value, 90000);
+  assert.deepEqual(l.map(x => x.stage), ['upcoming', 'awarded']);
+  assert.equal(seen.find(x => x[0] === 'gis')[1].get('distance'), '40');
+});
+test('Socrata: maps the columns different cities use', async () => {
+  const real = globalThis.fetch, now = `${day(3)}T00:00:00.000`;
+  globalThis.fetch = async u => new Response(JSON.stringify(/api\/views/.test(u) ? { columns: ['permit_', 'permit_type', 'application_start_date', 'issue_date', 'street_number', 'street_direction', 'street_name', 'work_description', 'reported_cost', 'contact_1_type', 'contact_1_name', 'latitude', 'longitude'].map(f => ({ fieldName: f, dataTypeName: /date/.test(f) ? 'calendar_date' : 'text' })) }
+    : [{ permit_: '100', permit_type: 'PERMIT - WRECKING', application_start_date: now, issue_date: now, street_number: '12', street_direction: 'N', street_name: 'STATE ST', work_description: 'WRECK AND REMOVE GARAGE', reported_cost: '15000', contact_1_type: 'CONTRACTOR-WRECKING', contact_1_name: 'ACME', latitude: '30.27', longitude: '-97.74' }]));
+  process.env.HTTPS_PROXY ||= 'x';
+  try {
+    const [l, ...rest] = await scanSource({ id: 's', kind: 'socrata', name: 'S', host: 'data.example.com', dataset: 'abcd-1234' }, since, area);
+    assert.equal(rest.length, 0); assert.equal(l.address, '12 N State St'); assert.equal(l.value, 15000);
+    assert.equal(l.stage, 'awarded'); assert.ok(l.tags.includes('demolition')); assert.equal(l.contacts[0].name, 'ACME');
+  } finally { globalThis.fetch = real; if (process.env.HTTPS_PROXY === 'x') delete process.env.HTTPS_PROXY; }
+});
+test('rescans keep fetched contacts and notice awards', () => {
+  const db = openDb(':memory:'), l = o => ({ id: '1', source: 's', applied: day(5), stage: 'upcoming', contacts: [], tags: [], ...o });
+  assert.equal(db.saveLead(l({ contacts: [{ phone: 'x' }], detail: 'done' })), 'new');
+  assert.equal(db.saveLead(l({ detail: 'pending' })), 'same');
+  assert.equal(db.lead('1').contacts.length, 1); assert.equal(db.lead('1').detail, 'done');
+  assert.equal(db.saveLead(l({ stage: 'awarded', issued: day(0) })), 'moved'); db.close();
+});
+test('stages, tags, outreach rules', () => {
+  assert.equal(stageOf({ status: 'Application Complete' }), 'upcoming'); assert.equal(stageOf({ status: 'Completed', issued: day(9) }), 'closed');
+  assert.equal(stageOf({ status: 'Ready to Issue' }), 'upcoming'); assert.equal(stageOf({ status: 'Expired', issued: day(9) }), 'closed'); assert.equal(stageOf({ issued: day(1) }), 'awarded');
+  assert.ok(!workTags({ desc: 'additional outlets' }).includes('addition'));
+  let c = applyActivity({}, { outcome: 'interested', ts: 1, followUp: day(-7) }); c = applyActivity(c, { outcome: 'noanswer', ts: 2 });
+  assert.equal(c.status, 'interested'); assert.equal(c.followUp, day(-7)); assert.equal(c.lastContact, 2);
+  assert.equal(applyActivity({}, { outcome: 'note', ts: 1 }).lastContact, undefined);
+  const s = scoreLead({ stage: 'upcoming', applied: day(20), tags: ['demolition'], contacts: [{ phone: 'x' }], value: 2e6 }, 'dumpster'); assert.equal(s.score, 100);
+});
+test('places, phones, dates, private addresses', async () => {
+  assert.equal(searchPlaces('78701')[0].name, 'Austin, TX 78701'); assert.equal(searchPlaces('denver, co')[0].name, 'Denver, CO');
+  assert.equal(phone('1-512-555-0100 x4'), '(512) 555-0100'); assert.equal(phone('0000000000'), null);
+  assert.equal(toDate('20260105'), '2026-01-05'); assert.equal(toDate('n/a'), null);
+  delete process.env.SPARROW_ALLOW_LOCAL;
+  for (const u of ['https://127.0.0.1/', 'https://169.254.169.254/', 'https://localhost/', 'http://example.com/', 'https://[::1]/']) await assert.rejects(assertPublic(u));
+  process.env.SPARROW_ALLOW_LOCAL = '1';
+});
+test('server: password, path safety, logging a call', async () => {
+  Object.assign(process.env, { SPARROW_PASSWORD: 'pw', SPARROW_DB: ':memory:', SPARROW_DEMO: '1', PORT: '0', HOST: '127.0.0.1' });
+  const { server } = await import('../server.js'); if (!server.listening) await new Promise(r => server.once('listening', r));
+  const at = `http://127.0.0.1:${server.address().port}`, H = { 'content-type': 'application/json' };
+  assert.equal((await fetch(at + '/api/state')).status, 401);
+  assert.equal((await fetch(at + '/api/login', { method: 'POST', headers: H, body: '{"password":"no"}' })).status, 401);
+  assert.equal((await fetch(at + '/..%2fserver.js')).status, 404); assert.equal((await fetch(at + '/%2e%2e/package.json')).status, 404);
+  const cookie = (await fetch(at + '/api/login', { method: 'POST', headers: H, body: '{"password":"pw"}' })).headers.get('set-cookie').split(';')[0];
+  const call = async (m, p, b) => { const r = await fetch(at + '/api/' + p, { method: m, headers: { ...H, cookie }, body: b && JSON.stringify(b) }); return [r.status, await r.json()]; };
+  const [, st] = await call('GET', 'state'), id = st.leads[0].id;
+  const [code, r] = await call('POST', 'activity', { leadId: id, kind: 'call', outcome: 'callback', note: 'later', followUp: day(-7) });
+  assert.equal(code, 200); assert.equal(r.crm.answered, true);
+  assert.equal((await call('GET', 'state'))[1].crm[id].followUp, day(-7));
+  assert.equal((await call('POST', 'activity', { leadId: id, outcome: 'callback', followUp: '2026-99-99' }))[0], 400);
+  assert.equal((await call('PUT', 'settings', { radius: 100 }))[1].radius, 100); assert.equal((await call('PUT', 'settings', { radius: 55 }))[0], 400);
+  const up = c => fetch(at + '/api/report', { method: 'POST', headers: { 'content-type': 'application/pdf', ...c }, body: MER });
+  assert.equal((await up({})).status, 401); assert.equal((await (await up({ cookie })).json()).added, 1); assert.equal((await (await up({ cookie })).json()).added, 0);
+  assert.equal((await call('PATCH', 'crm', { leadId: id, contact: { phone: '12' } }))[0], 400);
+  server.close(); server.closeAllConnections();
+});
+test('one job with several permits shows once, and logged leads never vanish', async () => {
+  const { groupJobs } = await import('../public/core.js');
+  const l = (id, type, phone) => ({ id, no: '2026-0000' + id, type, address: '1 Main St', desc: 'Kitchen remodel', contacts: [{ name: type, phone }] });
+  const g = groupJobs([l('1', 'Electrical Permit', 'a'), l('2', 'Building Permit', 'b'), l('3', 'Plumbing Permit', 'c')]);
+  assert.equal(g.length, 1); assert.equal(g[0].id, '2'); assert.equal(g[0].contacts.length, 3); assert.equal(g[0].related.length, 2);
+  assert.deepEqual(groupJobs([l('1', 'Electrical Permit', 'a'), l('2', 'Building Permit', 'b')], { 1: {} }).map(x => x.id), ['1']);
+  assert.equal(groupJobs([l('1', 'E', 'a'), l('2', 'B', 'b')], { 1: {}, 2: {} }).length, 2);
+  const p = searchPlaces('new york, ny')[0]; assert.ok(Math.abs(p.lng + 73.98) < .1, String(p.lng));
+});
+test('a humans-only check is respected, and a pasted page fills in the contact', async () => {
+  const { makeScanner } = await import('../lib/scan.js'), { parseDetail } = await import('../lib/accela.js'), { email, toNumber } = await import('../lib/normalize.js');
+  let hits = 0; const wall = http.createServer((q, r) => { if (q.url === '/robots.txt') return r.end(''); hits++; r.writeHead(403, { 'cf-mitigated': 'challenge' }); r.end(); }).listen(0); await new Promise(r => wall.once('listening', r));
+  const at = `http://localhost:${wall.address().port}`, db = openDb(':memory:'), sc = makeScanner(db);
+  db.putSource({ id: 'w', kind: 'accela', name: 'W', base: at });
+  for (const n of ['1', '2']) db.saveLead({ id: n, source: 'w', no: n, link: at + '/Cap/CapDetail.aspx?' + n, applied: day(2), stage: 'upcoming', contacts: [], tags: [], detail: 'pending' });
+  await assert.rejects(sc.enrichLead('1'), /only lets people/); await sc.enrichLead('2');
+  assert.equal(hits, 1); assert.equal(db.lead('1').detail, 'manual'); assert.equal(db.lead('2').detail, 'manual');
+  const l = sc.apply('1', parseDetail('Record BLD\nApplicant:\nDana Whitlock\nCedar Ridge Builders LLC\n208 555 0143\ndana@example.com\nLicensed Professional:\nSam Ortega\nBlue Oak Homes\n208-555-0144\nProject Description:\nNew shop', { phone, email, toNumber }));
+  assert.equal(l.contacts.length, 2); assert.equal(l.contacts.find(c => c.role === 'applicant').phone, '(208) 555-0143'); assert.equal(l.detail, 'done');
+  wall.close(); db.close();
+});
+
+// A small PDF with text at exact positions, like the city reports.
+function pdf(cells) {
+  const body = 'BT /F1 8 Tf ' + cells.map(([x, y, t]) => `1 0 0 1 ${x} ${y} Tm (${t.replace(/[()\\]/g, m => '\\' + m)}) Tj`).join(' ') + ' ET';
+  const o = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>', `<</Length ${body.length}>>stream\n${body}\nendstream`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'];
+  let s = '%PDF-1.4\n'; const at = o.map((x, i) => { const p = s.length; s += `${i + 1} 0 obj${x}endobj\n`; return p; }), x = s.length;
+  return Buffer.from(s + `xref\n0 6\n0000000000 65535 f \n${at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('')}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`);
+}
+const { builtins, near } = await import('../lib/sources.js'), { readReport } = await import('../lib/reports.js'), { coverage } = await import('../lib/places.js');
+const MER = pdf([[223, 752, 'CITY OF MERIDIAN'], [154, 728, 'BUILDING PERMITS FOR THE MONTH'], [20, 671, 'RESIDENTIAL'], [206, 671, 'New'],
+  [15, 641, 'Permit # R-NEW-2026-0001'], [228, 641, 'Issued:'], [272, 641, '05/19/2026'], [375, 641, 'Valuation:'], [456, 641, '$200,500.25'], [15, 626, 'Address: 12 N TEST AVE'], [350, 626, 'Res.SQF:'], [400, 626, '1700'], [15, 610, 'Subdivision:'], [79, 610, 'SAMPLE SUB'], [15, 594, 'Owner (Private):'], [15, 578, 'Contractor:'], [78, 578, 'SAMPLE BUILDING'], [238, 578, '1 Main St'], [397, 578, 'Boise, ID 83702'], [506, 578, '2085550143'], [78, 567, 'GROUP LLC'], [15, 541, 'Project Description:'], [124, 541, 'Single family'], [124, 530, 'home'],
+  [496, 525, '1 PERMITS'], [96, 522, 'New'], [209, 522, 'TOTAL VALUE: $200,500.25'], [20, 488, 'COMMERCIAL'], [206, 488, 'CO Walkthru'], [15, 458, 'Permit #'], [61, 458, 'C-CO-2026-0002'], [228, 458, 'Issued:'], [272, 458, '05/20/2026'], [15, 443, 'Project Description:'], [124, 443, 'Paperwork']]);
+const NAM = pdf([[146, 749, 'CITY OF NAMPA, Department of Building Safety'], [205, 731, 'Permit Activity Type Report'], [24, 641, 'Project Type: Residential'], [24, 615, 'Tax Account:'], [545, 615, '$9,500'], [24, 603, 'Permit Number:'], [102, 603, 'RES-1-2026'], [240, 603, 'Situs:'], [312, 603, '5 E Test St Nampa, Id 83686'], [24, 591, 'Issue Date:'], [102, 591, '05/21/2026'], [240, 591, 'Project Name:'], [312, 591, 'Reroof'], [24, 578, 'Scope of Work:'], [102, 578, 'Tear off and'], [102, 566, 'reroof'], [24, 554, 'Applicant'], [246, 554, 'Pat Example'], [414, 554, 'Sample Building Group'], [24, 542, 'Owner 1'], [246, 542, 'Lee Example']]);
+test('Meridian and Nampa reports are read into leads', async () => {
+  const m = await readReport(MER, builtins()), [a] = m.leads;
+  assert.equal(m.leads.length, 1); assert.equal(a.address, '12 N Test Ave'); assert.equal(a.value, 200500.25); assert.equal(a.sqft, 1700); assert.equal(a.desc, 'Single family home');
+  assert.deepEqual([a.contacts[0].company, a.contacts[0].phone, a.stage, a.issued], ['SAMPLE BUILDING GROUP LLC', '(208) 555-0143', 'awarded', '2026-05-19']); assert.ok(a.tags.includes('newbuild'));
+  const [b] = (await readReport(NAM, builtins())).leads;
+  assert.deepEqual([b.address, b.zip, b.value, b.desc], ['5 E Test St', '83686', 9500, 'Tear off and reroof'].map((x, i) => i === 3 ? 'Reroof. Tear off and reroof' : x));
+  assert.deepEqual(b.contacts.map(c => c.role), ['applicant', 'owner']);
+  const { fillPhones } = await import('../public/core.js'); fillPhones([a, b]);
+  assert.equal(b.contacts[0].phone, '(208) 555-0143'); assert.equal(b.contacts[0].borrowed, true); assert.equal(b.contacts[1].phone, null);
+  await assert.rejects(readReport(Buffer.from('hello'), builtins()), /not a PDF/);
+});
+test('only offices inside the circle are used, and coverage is honest', () => {
+  const boise = { lat: 43.615, lng: -116.202 }, names = r => builtins().filter(s => near(s, { ...boise, radius: r })).map(s => s.city);
+  assert.deepEqual(names(10), ['Boise', 'Eagle', 'Meridian']); assert.deepEqual(names(40), ['Boise', 'Eagle', 'Kuna', null, 'Meridian', 'Nampa']);
+  assert.equal(near({ custom: true, lat: 45, lng: -116 }, { ...boise, radius: 40 }), false);
+  const c = coverage(boise, 40, builtins()), how = n => c.find(x => x.city === n)?.how;
+  assert.deepEqual(['Boise', 'Eagle', 'Kuna', 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Emmett'].map(how), ['auto', 'auto', 'auto', 'report', 'report', 'part', 'part', 'none']);
+  assert.equal(coverage(boise, 40, []).find(x => x.city === 'Star').how, 'blocked');
+});
+test('scans by itself once every 24 hours', async () => {
+  const { makeScanner, EVERY } = await import('../lib/scan.js'); assert.equal(EVERY, 864e5);
+  const db = openDb(':memory:'), sc = makeScanner(db, () => ({ place: { lat: 0, lng: 0 }, radius: 40 }));
+  db.set('discovered', { spot: '0,0,40', at: Date.now() }); db.set('lastScan', { at: Date.now() - 23 * 36e5 }); sc.tick(); assert.equal(sc.status.running, false);
+  const old = Date.now() - 25 * 36e5; db.set('lastScan', { at: old }); sc.tick(); await new Promise(r => setTimeout(r, 50)); assert.ok(db.get('lastScan').at > old); db.close();
+});
+
+test('Eagle and Kuna reports are read into leads', async () => {
+  const { eagleRows, kunaRows, kunaFiles, feedLead } = await import('../lib/feeds.js'), src = f => builtins().find(s => s.feed === f);
+  const [e] = eagleRows([
+    [[26, 'Parcel #'], [87, 'Permit'], [122, 'Issue Date'], [173, 'P'], [180, 'Parcel Address'], [257, 'Lot'], [276, 'Bl'], [292, 'Subdivision'], [356, 'Living'], [387, 'B'], [396, 'Gara'], [424, 'Por'], [443, 'P'], [455, 'Contractor'], [512, 'Owner'], [560, 'Value of'], [599, 'Descri'], [630, 'Permit'], [669, 'Use Class']],
+    [[26, 'R1'], [87, '269999'], [122, '12/7/2026'], [179, '12 W STATE'], [257, '1'], [291, 'SAMPLE'], [356, '2,309'], [387, '0'], [396, '900'], [424, '10'], [455, 'SAMPLE CONSTRUCTIO'], [512, 'EXAMPLE'], [560, '463,887'], [599, 'New'], [630, 'Building'], [669, 'New Home-']],
+    [[179, 'ST'], [291, 'SUB NO 01'], [455, 'N'], [512, 'PAT'], [599, 'Home'], [630, 'Residentia'], [669, 'Single Family']],
+    [[26, 'Total Records:'], [190, '12/15/2026']], [[43, 'Page: 1 of 1']]]).map(r => feedLead(r, src('eagle')));
+  assert.deepEqual([e.address, e.value, e.sqft, e.stage, e.issued, e.desc], ['12 W State St', 463887, 2309, 'awarded', '2026-12-07', 'New home, single family, Sample']);
+  assert.deepEqual(e.contacts.map(c => c.company), ['SAMPLE CONSTRUCTION', 'EXAMPLE PAT']); assert.ok(e.tags.includes('newbuild')); assert.notEqual(e.lat, src('eagle').lat);
+  const head = [[43, 'Permit #'], [77, 'Permit Date'], [119, 'Applicant']], row = (no, who, kind, st) => [[59, no], [84, '11/30/2026'], [114, who], [229, 'SAMPLE SUB'], [267, 'R7'], [306, '9 E TEST ST'], [344, 'Residential'], [383, kind], [445, '1,576 R-8'], [500, kind === 'New' ? '250,000' : ''], [536, st]];
+  const k = kunaRows([head, row('58940', 'MAGIC PIPES', 'Plumbing', 'OPEN'), row('58939', 'SAMPLE HOMES', 'New', 'PENDING')]).map(r => feedLead(r, src('kuna')));
+  assert.equal(k.length, 1); assert.deepEqual([k[0].no, k[0].stage, k[0].value, k[0].desc, k[0].contacts[0].company], ['58939', 'upcoming', 250000, 'New home with plumbing, Sample', 'SAMPLE HOMES']);
+  assert.deepEqual(kunaFiles('<a href="/DocumentCenter/View/10926/November-2026-BPR-PDF" class="x">November 2026_BPR (PDF)</a>').map(f => [f.id, new Date(f.end).toISOString().slice(0, 10)]), [['10926', '2026-11-30']]);
+});
+
+test('A name cut short in a report gets the phone and full name of the one company it matches', async () => {
+  const { fillPhones } = await import('../public/core.js'), lead = (company, phone) => ({ contacts: [{ company, phone }] });
+  const l = fillPhones([lead('SAMPLE CONSTRUCTION LLC', '(208) 555-0101'), lead('SAMPLE CONSTRUCTIO'), lead('EXAMPLE BUILDERS EAST', '(208) 555-0102'), lead('EXAMPLE BUILDERS WEST', '(208) 555-0103'), lead('EXAMPLE BUILDERS')]).map(x => x.contacts[0]);
+  assert.deepEqual([l[1].company, l[1].phone, l[1].borrowed], ['SAMPLE CONSTRUCTION LLC', '(208) 555-0101', true]); assert.equal(l[4].phone, undefined);
+});
