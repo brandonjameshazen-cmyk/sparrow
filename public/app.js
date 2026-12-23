@@ -16,7 +16,7 @@ async function api(method, path, body) {
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('sparrow.' + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('sparrow.' + k, JSON.stringify(v)); } catch { /* private window */ } } };
 
 const F0 = { q: '', stage: 'all', work: [], prop: '', min: 0, days: 0, has: '', city: '', done: 'new', fresh: false, sort: 'score' };
-let S, filters = { ...F0, ...store.get('filters', {}) }, layout = 'list', shown = 40, shownBare = 12, outTab = 'all', outView = 'table', openId = null, poll;
+let S, filters = { ...F0, ...store.get('filters', {}) }, layout = 'list', shown = 25, shownBare = 12, outTab = 'all', outView = 'table', openId = null, poll;
 
 const icon = p => `<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
 const I = {
@@ -93,22 +93,18 @@ const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) {
 const timeChip = l => `<span class="chip ${l.timing.key}">${l.timing.label}</span>`;
 const dateLine = l => l.stage === 'awarded' ? `Issued ${ago(l.issued || l.applied)}` : `Filed ${ago(l.applied)}`;
 const where = l => [l.address, l.city].filter(Boolean).join(', ') || 'Address not listed';
-function buttons(l, c) {
-  const x = crm(l.id);
-  if (x.dnc) return '<span class="chip due">Do not contact</span>';
-  const p = contactsOf(l).find(k => k.phone), e = contactsOf(l).find(k => k.email);
-  if (!p && !e) return `<button class="btn main" data-open="${esc(l.id)}" data-need="1" style="grid-column:1/-1">${I.find}${l.detail === 'pending' ? 'Get contact details' : 'Find contact'}</button>`;
-  return (p ? `<a class="btn main" href="${tel(p)}" data-reach="call" data-id="${esc(l.id)}">${I.call}Call</a>` : '<span class="btn" aria-disabled="true">No phone</span>') + (e ? `<a class="btn" href="${esc(mailto(l, e))}" data-reach="email" data-id="${esc(l.id)}">${I.mail}Email</a>` : '<span class="btn" aria-disabled="true">No email</span>');
-}
+// One lead is one row. The row answers what, where, how much and who; everything else is a click away.
 function card(l) {
-  const c = bestContact(l), p = contactsOf(l).find(k => k.phone), e = contactsOf(l).find(k => k.email);
-  return `<article class="card"><div class="row">${timeChip(l)}${l.fresh ? '<span class="chip new">New</span>' : ''}${l.value ? `<span class="val">${money(l.value)}</span>` : ''}</div>
-  <button class="open" data-open="${esc(l.id)}">${esc(titleOf(l))}</button>
-  <div class="row" style="gap:5px">${l.tags.slice(0, 3).map(t => `<span class="chip">${WORK[t][0]}</span>`).join('')}</div>
-  <p class="sm mid">${esc(where(l))}<br>${l.approx ? 'About ' : ''}${Math.max(1, Math.round(l.dist))} mi away. ${dateLine(l)}</p>
-  <div class="who">${c ? `<b>${esc(c.name || c.company)}</b>${c.name && c.company ? `<span class="sm mid">${esc(c.company)}</span>` : ''}<span class="sm">${esc([p?.phone, e?.email].filter(Boolean).join('  ·  ')) || '<span class="mid">No phone or email listed</span>'}</span>` : `<span class="mid sm">${l.detail === 'pending' || l.detail === 'manual' ? 'Contact is on the permit page' : 'The city did not list a contact'}</span>`}</div>
-  <div class="act">${buttons(l, c)}</div></article>`;
+  const c = bestContact(l), x = crm(l.id), p = contactsOf(l).find(k => k.phone), e = contactsOf(l).find(k => k.email), who = c && (c.company || c.name), id = esc(l.id);
+  const act = x.dnc ? '<span class="chip due">Do not contact</span>' : !p && !e ? `<button class="btn" data-open="${id}" data-need="1">${I.find}${l.detail === 'pending' ? 'Get contact' : 'Find contact'}</button>`
+    : (p ? `<a class="btn main" href="${tel(p)}" data-reach="call" data-id="${id}">${I.call}Call</a>` : '') + (e ? `<a class="btn ${p ? '' : 'main'}" href="${esc(mailto(l, e))}" data-reach="email" data-id="${id}">${I.mail}Email</a>` : '');
+  return `<article class="card lead"><div class="l-job"><button class="open" data-open="${id}">${esc(titleOf(l))}</button><div class="row">${l.fresh ? '<span class="chip new">New</span>' : ''}${timeChip(l)}<span class="sm mid">${esc(l.tags.slice(0, 2).map(t => WORK[t][0]).join(', '))}</span></div></div>
+  <div class="l-where"><span>${esc(l.address || 'Address not listed')}</span><span class="sm mid">${esc(l.city || '')}${l.city ? ', ' : ''}${l.approx ? 'about ' : ''}${Math.max(1, Math.round(l.dist))} mi</span></div>
+  <div class="l-val"><b>${l.value ? money(l.value) : '<span class="mid none">Not listed</span>'}</b><span class="sm mid">${dateLine(l)}</span></div>
+  <div class="l-who">${who ? `<b>${esc(who)}</b>` : '<span class="mid">No contact yet</span>'}${p || e ? `<span class="ph">${esc(p?.phone || e.email)}</span>` : who ? '<span class="sm mid">No phone or email</span>' : ''}</div>
+  <div class="l-act">${act}</div></article>`;
 }
+const leadRows = r => `<div class="leads"><div class="lhead" aria-hidden="true"><span>Job</span><span>Location</span><span>Value</span><span>Contact</span><span></span></div>${r.map(card).join('')}</div>`;
 const seg = (name, val, o) => `<div class="seg" role="group">${o.map(([k, t, n]) => `<button data-seg="${name}" data-v="${k}" aria-pressed="${k === val}">${t}${n == null ? '' : ` <i>${n}</i>`}</button>`).join('')}</div>`;
 const sel = (id, label, val, o) => `<label class="f">${label}<select data-f="${id}">${o.map(([k, t]) => `<option value="${esc(k)}" ${String(k) === String(val) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
 function filterPanel() {
@@ -129,7 +125,7 @@ function banner() {
   const n = S.all.filter(x => x.fresh && match(x, F0, true)), aw = n.filter(x => x.moved > S.seenAt).length;
   if (n.length) return `<div class="note"><span><b>${n.length} new ${n.length === 1 ? 'lead' : 'leads'}</b>${aw ? `, ${aw} just awarded` : ''}</span><span class="grow"></span><button class="link" data-do="fresh">${filters.fresh ? 'Show all leads' : 'Show only new'}</button><button class="link" data-do="seen">Mark as seen</button></div>`;
   const due = S.coverage.filter(c => c.how === 'report' && stale(c));
-  if (due.length && view() === 'leads') return `<div class="note"><span><b>Get ${due.map(c => esc(c.city)).join(' and ')} permits too.</b> ${due.length > 1 ? 'Add their newest reports.' : 'Add its newest report.'}</span><span class="grow"></span>${due.map(c => `<button class="link" data-report="${esc(c.report)}">Add ${esc(c.city)}</button>`).join('')}</div>`;
+  if (due.length && view() === 'leads' && !mainCities().length) return `<div class="note"><span><b>Get ${due.map(c => esc(c.city)).join(' and ')} permits too.</b> ${due.length > 1 ? 'Add their newest reports.' : 'Add its newest report.'}</span><span class="grow"></span>${due.map(c => `<button class="link" data-report="${esc(c.report)}">Add ${esc(c.city)}</button>`).join('')}</div>`;
   if (l && l.tried && !l.ok) return '<div class="note bad"><b>The last scan could not read any permit sites.</b><a href="#setup">See why</a></div>';
   return '';
 }
@@ -141,7 +137,7 @@ const cityState = c => c.how === 'auto' ? (c.count == null ? ['wait', 'Waiting f
 function cityStrip() {
   const all = mainCities(); if (!all.length) return '';
   const l = S.lastScan;
-  return `<section class="cities" aria-label="City check"><div class="sm"><b>City check</b> <span class="mid">${S.scan.running ? 'Scanning now' : l ? `Last scan ${clock(l.at)}` : 'Not scanned yet'}</span> <a href="#setup">Details</a></div><ul>${all.map(c => { const [k, t] = cityState(c); return `<li class="${k}"><b>${esc(c.city)}</b> ${cityLeads(c)}<span>${t}</span></li>`; }).join('')}</ul></section>`;
+  return `<section class="cities" aria-label="City check"><div class="sm"><b>City check</b> <span class="mid">${S.scan.running ? 'Scanning now' : l ? `Last scan ${clock(l.at)}` : 'Not scanned yet'}</span> <a href="#setup">Details</a></div><ul>${all.map(c => { const [k, t] = cityState(c); const body = `<b>${esc(c.city)}</b> ${cityLeads(c)}<span>${k === 'add' ? 'Add its newest report' : t}</span>`; return `<li class="${k}">${k === 'add' ? `<button data-report="${esc(c.report)}">${body}</button>` : body}</li>`; }).join('')}</ul></section>`;
 }
 function leadsView() {
   const s = S.settings;
@@ -169,7 +165,7 @@ function list() {
   if (layout === 'map') { el.innerHTML = '<div id="map"></div>'; return drawMap(rows); }
   const can = l => contactsOf(l).some(c => c.phone || c.email), ready = rows.filter(can), bare = rows.filter(l => !can(l));
   const more = (n, all, k) => all.length > n ? `<p style="text-align:center;margin-top:20px"><button class="btn" data-do="${k}">Show more (${all.length - n} left)</button></p>` : '';
-  el.innerHTML = `${ready.length ? `<div class="cards">${ready.slice(0, shown).map(card).join('')}</div>${more(shown, ready, 'more')}` : ''}${bare.length ? `<section class="${ready.length ? 'nocontact' : ''}"><div class="bar"><div><h2>No phone or email yet (${bare.length})</h2><p class="sm mid">Real jobs the city listed without a way to reach anyone. Open one to look up the number.</p></div></div><div class="cards">${bare.slice(0, shownBare).map(card).join('')}</div>${more(shownBare, bare, 'moreBare')}</section>` : ''}`;
+  el.innerHTML = `${ready.length ? `${leadRows(ready.slice(0, shown))}${more(shown, ready, 'more')}` : ''}${bare.length ? `<section class="${ready.length ? 'nocontact' : ''}"><div class="bar"><div><h2>No phone or email yet (${bare.length})</h2><p class="sm mid">Real jobs the city listed without a way to reach anyone. Open one to look up the number.</p></div></div>${leadRows(bare.slice(0, shownBare))}${more(shownBare, bare, 'moreBare')}</section>` : ''}`;
 }
 // The map is drawn from street data that ships with Sparrow (Treasure Valley), with online street tiles on top where they load.
 let baseMap;
@@ -397,7 +393,7 @@ const DO = {
   hide: async () => { await patch(openId, { hidden: !crm(openId).hidden }); refresh(); drawer.close(); },
 };
 const redrawLog = () => { const n = $('#lnote').value; $('#log').innerHTML = logForm(openId); $('#lnote').value = n; };
-function setFilter(k, v) { filters[k] = v; shown = 40; const side = $('.filters.side'); if (side) side.innerHTML = filterPanel(); list(); }
+function setFilter(k, v) { filters[k] = v; shown = 25; const side = $('.filters.side'); if (side) side.innerHTML = filterPanel(); list(); }
 
 document.addEventListener('click', guard(async e => {
   const t = e.target.closest('[data-reach],[data-do],[data-seg],[data-work],[data-out],[data-fu],[data-saved],[data-unsave],[data-src],[data-rmsrc],[data-done],[data-pick],[data-radius],[data-arad],[data-report],[data-ask],[data-open]'); if (!t) return;
@@ -424,7 +420,7 @@ let pt, qt;
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'ptext' && t.value.length > 40) { const id = openId; clearTimeout(pt); pt = setTimeout(guard(async () => { await api('POST', 'parse', { leadId: id, text: t.value }); await reload(); if (openId === id) drawLead(); refresh(); toast('Contact added'); }), 400); }
-  if (t.id === 'q') { clearTimeout(qt); qt = setTimeout(() => { filters.q = t.value; shown = 40; list(); }, 160); }
+  if (t.id === 'q') { clearTimeout(qt); qt = setTimeout(() => { filters.q = t.value; shown = 25; list(); }, 160); }
   if (t.id === 'place') { area.place = null; clearTimeout(pt); pt = setTimeout(guard(async () => { const q = t.value, r = await api('GET', `places?q=${encodeURIComponent(q)}`); if (!$('#place') || $('#place').value !== q) return; $('#opts').innerHTML = r.map(p => `<button type="button" data-pick="${esc(JSON.stringify(p))}">${esc(p.name)}</button>`).join(''); $('#opts').hidden = !r.length; }), 180); }
 });
 document.addEventListener('change', guard(async e => {

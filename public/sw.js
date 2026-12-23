@@ -1,5 +1,5 @@
 // Lets the app install and open without signal. Lead data is always fetched live, never cached here.
-const C = 'sparrow-7';
+const C = 'sparrow-8';
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(['/', '/app.js', '/core.js', '/app.css', '/logo.svg', '/vendor/leaflet.js', '/vendor/leaflet.css', '/vendor/onest.woff2'])).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C).map(x => caches.delete(x)))).then(() => clients.claim())));
 self.addEventListener('fetch', e => {
