@@ -186,7 +186,7 @@ async function tiles(m) {
   const names = () => m.getContainer().classList.toggle('far', m.getZoom() < 10); names(); m.on('zoomend', names);
   if (preview) { for (const [n, y, x, big] of TOWNS) L.marker([y, x], { interactive: false, keyboard: false, icon: L.divIcon({ className: '', iconSize: [0, 0], html: `<div class="town ${/Garden|Middleton/.test(n) ? 'close' : ''} ${big ? 'big' : ''}">${n}</div>` }) }).addTo(m); m.attributionControl.addAttribution(g.credit); }
 }
-const ring = (p, r) => L.circle([p.lat, p.lng], { radius: r * 1609.34, color: '#1f6fd6', weight: 2.5, fillColor: '#1f6fd6', fillOpacity: .07, interactive: false });
+const ring = (p, r) => L.circle([p.lat, p.lng], { radius: r * 1609.34, color: '#0b60df', weight: 2.5, fillColor: '#0b60df', fillOpacity: .07, interactive: false });
 const box = (p, r) => L.latLng(p.lat, p.lng).toBounds(r * 2 * 1609.34);
 function drawMap(rows) {
   const p = S.settings.place; map = L.map('map', { scrollWheelZoom: true, maxZoom: 18 });
