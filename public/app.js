@@ -98,7 +98,7 @@ function card(l) {
   const c = bestContact(l), x = crm(l.id), p = c?.phone ? c : contactsOf(l).find(k => k.phone), e = c?.email ? c : contactsOf(l).find(k => k.email), k = p || e || c, id = esc(l.id), quiet = noPhones(l), read = l.detail === 'done';
   const act = x.dnc ? '<span class="chip due">Do not contact</span>' : !p && !e ? `<button class="btn" data-sync="${id}">${I.sync}${quiet || read ? 'Open permit' : 'Sync'}</button>`
     : (p ? `<a class="btn main" href="${tel(p)}" data-reach="call" data-id="${id}">${I.call}Call</a>` : '') + (e ? `<a class="btn ${p ? '' : 'main'}" href="${esc(mailto(l, e))}" data-reach="email" data-id="${id}">${I.mail}Email</a>` : '');
-  const who = k && (k.name || k.company), note = p || e ? '' : openedId === l.id && !read ? 'Waiting for the permit page' : quiet ? 'The county lists no phone numbers' : read ? 'No phone on the permit' : who ? 'No phone or email' : '';
+  const who = k && (k.name || k.company), note = p || e ? '' : isDown(l) ? 'City site is down right now' : openedId === l.id && !read ? 'Waiting for the permit page' : quiet ? 'The county lists no phone numbers' : read ? 'No phone on the permit' : who ? 'No phone or email' : '';
   return `<article class="card lead${kept.has(l.id) && (p || e) ? ' synced' : ''}"><div class="l-job"><button class="open" data-open="${id}">${esc(titleOf(l))}</button><div class="row">${l.fresh ? '<span class="chip new">New</span>' : ''}${timeChip(l)}<span class="sm mid">${esc(l.tags.slice(0, 2).map(t => WORK[t][0]).join(', '))}</span></div></div>
   <div class="l-where"><span>${esc(l.address || 'Address not listed')}</span><span class="sm mid">${esc(l.city || '')}${l.city ? ', ' : ''}${l.approx ? 'about ' : ''}${Math.max(1, Math.round(l.dist))} mi</span></div>
   <div class="l-val"><b>${l.value ? money(l.value) : '<span class="mid none">Not listed</span>'}</b><span class="sm mid">${dateLine(l)}</span></div>
@@ -157,13 +157,27 @@ let bareIds = [], wantSync = null, openedId = null; const kept = new Set(); // s
 const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 2;
 async function startSync(want) {
   if (preview) return toast('This preview is a snapshot. Sync works on your live site.');
-  if (!want.city && !want.leadId) want = { leadId: bareIds[0] };
-  if (!want.city && !want.leadId) return toast('Every lead here has been synced');
+  if (!want.city && !want.leadId && !bareIds.length) return toast(S.down?.length ? `${S.down.map(d => d.name).join(' and ')} is down, and no other city has leads to sync` : 'Every lead here has been synced');
   if (!helperOn()) { wantSync = want; return helperModal(); }
-  const to = await api('POST', 'sync/open', want);
+  const next = !want.leadId && !want.city, tried = new Set(), skipped = new Set(); let to;
+  for (;;) {
+    if (next) want = { leadId: bareIds.find(id => !tried.has(id)) };
+    if (next && !want.leadId) return toast(`${[...skipped].join(' and ')} is down, and no other city has leads to sync`);
+    to = await api('POST', 'sync/open', want); if (!to.down) break;
+    if (openedId === want.leadId) openedId = null; kept.delete(want.leadId); tried.add(want.leadId); skipped.add(to.down); await reload(); if (view() === 'leads') list();
+    if (!next || tried.size > 8) return toast(`${to.down}'s permit site is down right now. ${want.city ? 'Try again later.' : 'Press Sync next to work on another city.'}`);
+  }
+  S.down = (S.down || []).filter(d => d.host !== new URL(to.url).host);
   if (want.leadId) { openedId = want.leadId; kept.add(want.leadId); if (view() === 'leads') list(); }
+  if (skipped.size) toast(`${[...skipped].join(' and ')} is down, so this one is from another city`);
   document.dispatchEvent(new CustomEvent('sparrow-open', { detail: JSON.stringify(to) }));
 }
+const isDown = l => (S.down || []).some(d => d.ids.includes(l.source));
+// While a city is down, keep checking, and say when it is back.
+setInterval(async () => {
+  if (!S?.down?.length || document.hidden || preview) return; const was = S.down;
+  try { const now = (await api('POST', 'sync/recheck', {})).down, back = was.filter(d => !now.some(x => x.host === d.host)); S.down = now; if (back.length) { if (view() === 'leads') list(); toast(`${back.map(d => d.name).join(' and ')}'s permit site is back`); } } catch { /* next time */ }
+}, 120000);
 function helperModal() {
   if (phoneSized()) { modal.innerHTML = '<div class="mb"><h2>Sync from a computer</h2><p>Sync needs a small helper that only works in Chrome or Edge on a computer. What you sync there shows up here on your phone too.</p><button class="btn main" data-do="cancel">OK</button></div>'; return modal.showModal(); }
   const old = !!document.documentElement.dataset.sync;
@@ -176,7 +190,8 @@ function helperModal() {
 document.addEventListener('sparrow-helper', () => { const p = $('#helperstate'); if (p && helperOn()) p.outerHTML = '<p class="say"><b>Sync is ready.</b></p><button class="btn main" data-do="resync">Start syncing</button>'; });
 // The helper read a page: show it here right away, even while the permit page is still in front.
 document.addEventListener('sparrow-synced', guard(async e => {
-  const r = JSON.parse(e.detail); if (r.error) throw new Error(r.error);
+  const r = JSON.parse(e.detail); if (r.down) { kept.delete(openedId); openedId = null; await reload(); if (view() === 'leads') list(); return toast(`${r.down}'s permit site is down right now. Press Sync next to work on another city.`); }
+  if (r.error) throw new Error(r.error);
   await reload();
   if (r.saved) { kept.add(r.leadId); if (openedId === r.leadId) openedId = null; }
   if (view() === 'leads') list(); else if (!main.contains(document.activeElement)) render();
@@ -196,7 +211,7 @@ function list() {
   const on = f.work.length + ['min', 'prop', 'has', 'days', 'city'].filter(k => f[k]).length; $('#fcount').textContent = on ? ` (${on})` : '';
   const b = $('#scanbtn'); b.disabled = S.scan.running; b.title = S.lastScan ? `Last scan ${clock(S.lastScan.at)}` : ''; $('span', b).textContent = S.scan.running ? 'Scanning' : 'Scan now';
   if (map) { map.remove(); map = null; }
-  bareIds = rows.filter(l => !reach(l) && !crm(l.id).dnc && l.detail !== 'done' && !noPhones(l) && l.id !== openedId).map(l => l.id);
+  bareIds = rows.filter(l => !reach(l) && !crm(l.id).dnc && l.detail !== 'done' && !noPhones(l) && !isDown(l) && l.id !== openedId).map(l => l.id);
   const el = $('#list');
   if (!rows.length) { el.innerHTML = `<div class="empty"><h2>${S.scan.running ? 'Looking for permits' : S.all.length ? 'Nothing matches' : 'No permits yet'}</h2><p class="mid">${S.scan.running ? 'Leads show up here as each permit office is read.' : S.all.length ? 'Try the other tab, or clear a filter.' : S.lastScan ? 'The last scan found no permits here. Settings shows which cities Sparrow can read.' : 'Run a scan to pull in permits near you.'}</p>${S.scan.running ? '' : S.all.length ? '<button class="btn" data-do="clear">Clear filters</button>' : S.lastScan ? '<a class="btn main" href="#setup">Check permit offices</a>' : '<button class="btn main" data-do="scan">Scan now</button>'}</div>`; return; }
   if (layout === 'map') { el.innerHTML = '<div id="map"></div>'; return drawMap(rows); }

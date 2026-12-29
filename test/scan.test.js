@@ -244,3 +244,9 @@ test('Sync: every lead goes to a government page, and a list on screen teaches t
   db.saveLead(base); db.saveLead({ ...base, link, detail: 'manual' }); db.saveLead(base); assert.equal(db.lead('k').link, link); // a rescan keeps what was learned
   db.saveLead({ ...base, link, detail: 'done', contacts: [{ name: 'Dana', phone: '(208) 555-0101' }] }); db.saveLead(base); assert.equal(db.lead('k').contacts[0].name, 'Dana'); db.close();
 });
+test('Sync: a city site that answers with an error is not opened, and one that only refuses programs is', async () => {
+  const { isDown, downHosts, isErrorPage } = await import('../lib/up.js'), real = globalThis.fetch, url = 'https://permits.cityofboise.org/CitizenAccess/Cap/CapDetail.aspx?capID1=1'; let status = 502;
+  globalThis.fetch = async () => new Response('', { status });
+  try { assert.equal(await isDown(url), true); assert.deepEqual(downHosts(), ['permits.cityofboise.org']); status = 403; assert.equal(await isDown(url), false); assert.deepEqual(downHosts(), []); } finally { globalThis.fetch = real; }
+  assert.ok(isErrorPage('Bad gateway Error code 502 Visit cloudflare.com for more information.')); assert.ok(!isErrorPage('Record BLD26-001 Applicant: Dana'));
+});

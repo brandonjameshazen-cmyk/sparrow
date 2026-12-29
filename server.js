@@ -13,6 +13,7 @@ import { phone, email, toNumber } from './lib/normalize.js';
 import { parseDetail } from './lib/accela.js';
 import { readReport } from './lib/reports.js';
 import { get } from './lib/net.js';
+import { downHosts, hostOf, isDown, isErrorPage, recheck, sawDown } from './lib/up.js';
 import { applyBook, govPage, leadForPage, linksOnPage, pageKey, readList, readPermit } from './lib/sync.js';
 import { zip } from './lib/zip.js';
 
@@ -52,17 +53,22 @@ async function importReport(bytes, hint) { const r = await readReport(bytes, db.
 
 // ---------- syncing contacts from pages the person opens ----------
 const cityFor = (host, name) => { const all = db.sources().filter(s => s.kind === 'report'); return all.find(s => s.city === name) || all.find(s => s.hosts?.some(h => host === h || host.endsWith('.' + h))); };
-const hostOf = u => { try { return new URL(u).host.toLowerCase(); } catch { return ''; } };
+/** The cities whose permit site is not answering right now. */
+const downNow = () => { const h = downHosts(); return h.map(host => { const at = db.sources().filter(s => hostOf(s.search || s.base) === host); return { host, name: at.find(s => s.city)?.city || at[0]?.name.replace(/, ID$/, '') || host, ids: at.map(s => s.id) }; }); };
+const downName = url => downNow().find(d => d.host === hostOf(url))?.name;
 const sync = {
   // A click on Sync: where the helper should go, and what to type into the city's search box when the permit's own page is not known yet.
-  'POST /api/sync/open': b => {
-    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); return { url: s.site, city: s.city }; }
+  'POST /api/sync/open': async b => {
+    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); return await isDown(s.site) ? { down: s.city } : { url: s.site, city: s.city }; }
     const l = needLead(b.leadId), g = govPage(l, db.sources()); if (!g) throw bad('No government page is known for this one');
+    if (await isDown(g.url)) return { down: downName(g.url) };
     return { ...g, leadId: l.id, no: l.no, address: l.address };
   },
+  'POST /api/sync/recheck': async () => { await recheck(); return { down: downNow() }; },
   // The page now on the person's screen. Anything that does not match a permit here is ignored.
   'POST /api/sync/capture': b => {
     const url = str(b.url, 2000), text = String(b.text || '').slice(0, 400000), tables = Array.isArray(b.tables) ? b.tables : [], out = { linked: 0 };
+    if (isErrorPage(text)) { sawDown(url); const n = downName(url); return { down: n, error: `${n}'s permit site is down right now` }; }
     const all = db.sources(), src = cityFor(hostOf(url), b.city && str(b.city)), since = db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10));
     if (b.city && src) { const got = readList({ tables, text }, src).map(l => ({ ...l, approx: true, ...locate(l.address, src) })); if (got.length) return { ...out, list: keepLeads(src.id, got) }; }
     db.tx(() => { for (const [l, link] of linksOnPage(tables, since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url)))) if (l.link !== link && !pageKey(l.link)) { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, link, detail: l.detail === 'done' ? 'done' : 'manual' }); out.linked++; } });
@@ -87,7 +93,7 @@ function helper(req) {
 const api = {
   'GET /api/state': (_, u, crm = db.crm(), s = settings(), sources = db.sources()) => ({
     settings: s, coverage: coverage(s.place, s.radius, sources), nextScan: (db.get('lastScan')?.at || Date.now()) + EVERY, leads: fillPhones(groupJobs(applyBook(db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10)), db.get('book', {})).filter(l => l.stage !== 'closed' || crm[l.id]), crm).slice(0, 8000)), crm, activities: db.activities(),
-    sources, scan: scanner.status, lastScan: db.get('lastScan'), seenAt: db.get('seenAt', 0), demo: process.env.SPARROW_DEMO === '1', locked: !!PASSWORD,
+    sources, down: downNow(), scan: scanner.status, lastScan: db.get('lastScan'), seenAt: db.get('seenAt', 0), demo: process.env.SPARROW_DEMO === '1', locked: !!PASSWORD,
   }),
   'GET /api/status': () => ({ scan: scanner.status, lastScan: db.get('lastScan') }),
   'GET /api/places': (_, u) => u.searchParams.has('lat') ? [nearestPlace(+u.searchParams.get('lat'), +u.searchParams.get('lng'))].filter(Boolean) : searchPlaces(u.searchParams.get('q')),
