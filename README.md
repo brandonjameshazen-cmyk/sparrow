@@ -75,3 +75,7 @@ Map data © OpenStreetMap contributors. ZIP data from the `zipcodes` package (BS
 ## Map data
 
 The built-in Treasure Valley map (`public/map-id.json`) and street index (`data/streets-id.json`) come from Overture Maps, using OpenStreetMap data, © OpenStreetMap contributors, under the ODbL.
+
+## Sync
+
+City sites that only open for people are read through the person's own browser. `Sync` lines up every lead without a phone or email, opens the right page for each, and a small browser helper (`extension/`) reads the page once the person has opened and accepted it. It never opens, clicks or moves to a page by itself. `/api/sync.zip` builds the helper for the address Sparrow runs at, so there is nothing to configure; download it again if that address changes. The same helper adds permit lists and PDF reports from Caldwell, Star, Middleton, Meridian and Nampa.

@@ -106,9 +106,11 @@ export function groupJobs(leads, crm = {}) {
   return out;
 }
 
+export const companyKey = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\b(llc|inc|co|corp|company|ltd|the)\b/g, '').replace(/\s+/g, ' ').trim();
+
 /** The same company often lists a phone on one permit and not on another. Carry it over, and say so. */
 export function fillPhones(leads) {
-  const key = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\b(llc|inc|co|corp|company|ltd|the)\b/g, '').replace(/\s+/g, ' ').trim(), book = new Map(), full = new Map();
+  const key = companyKey, book = new Map(), full = new Map();
   for (const l of leads) for (const c of l.contacts) { const k = key(c.company); if (c.phone && k.length > 5) { full.set(k, c.company); const m = book.get(k) || new Map(); m.set(c.phone, (m.get(c.phone) || 0) + 1); book.set(k, m); } }
   // Printed reports cut long names short ("TH CONSTRUCTIO"), so a long enough start may match one full name.
   const cut = new Map(), find = k => { if (book.has(k)) return book.get(k); if (k.length < 12) return; if (!cut.has(k)) { const h = [...book.keys()].filter(b => b.startsWith(k)); cut.set(k, h.length === 1 ? h[0] : undefined); } return book.get(cut.get(k)); };

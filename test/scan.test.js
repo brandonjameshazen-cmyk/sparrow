@@ -153,10 +153,10 @@ test('Meridian and Nampa reports are read into leads', async () => {
 });
 test('only offices inside the circle are used, and coverage is honest', () => {
   const boise = { lat: 43.615, lng: -116.202 }, names = r => builtins().filter(s => near(s, { ...boise, radius: r })).map(s => s.city);
-  assert.deepEqual(names(10), ['Boise', 'Eagle', 'Meridian']); assert.deepEqual(names(40), ['Boise', 'Eagle', 'Kuna', null, null, 'Meridian', 'Nampa']);
+  assert.deepEqual(names(10), ['Boise', 'Eagle', 'Meridian']); assert.deepEqual(names(40), ['Boise', 'Eagle', 'Kuna', null, null, 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Middleton']);
   assert.equal(near({ custom: true, lat: 45, lng: -116 }, { ...boise, radius: 40 }), false);
   const c = coverage(boise, 40, builtins()), how = n => c.find(x => x.city === n)?.how;
-  assert.deepEqual(['Boise', 'Eagle', 'Kuna', 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Emmett'].map(how), ['auto', 'auto', 'auto', 'report', 'report', 'part', 'part', 'none']);
+  assert.deepEqual(['Boise', 'Eagle', 'Kuna', 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Emmett'].map(how), ['auto', 'auto', 'auto', 'report', 'report', 'report', 'report', 'none']);
   assert.ok(['Boise', 'Meridian', 'Nampa', 'Caldwell', 'Eagle', 'Kuna', 'Star', 'Middleton', 'Garden City'].every(n => c.find(x => x.city === n)?.plans), 'every main city has at least one automatic source');
   assert.equal(coverage(boise, 40, []).find(x => x.city === 'Star').how, 'blocked');
 });
@@ -197,4 +197,40 @@ test('A new development becomes an early lead with its city, size and place', as
     assert.deepEqual([l.city, l.desc, l.stage, l.lat, l.lng, l.planned], ['Caldwell', 'Sample Ridge: 127 new homes planned', 'upcoming', 43.65, -116.65, true]);
     const { timing } = await import('../public/core.js'); assert.equal(timing(l).label, 'Early plans');
   } finally { globalThis.fetch = real; }
+});
+
+const { pageKey, leadForPage, readPermit, numbersOn, readList, stepFor, gridRows, rowsToLeads, reportMonth } = await import('../lib/sync.js');
+const cw = () => builtins().find(s => s.report === 'caldwell');
+test('Sync: a page only fills in the permit it is about', () => {
+  const at = n => `https://permits.cityofboise.org/CitizenAccess/Cap/CapDetail.aspx?Module=Building&capID1=26CAP&capID2=00000&capID3=${n}&agencyCode=BOISE`;
+  const leads = [{ id: 'a', no: 'BLD26-00001', link: at('00A'), contacts: [], detail: 'manual' }, { id: 'b', no: 'BLD26-00002', link: at('00B'), contacts: [], detail: 'manual' }];
+  assert.equal(pageKey(at('00A') + '&x=1#y'), pageKey(at('00a')));
+  assert.equal(leadForPage(leads, { url: at('00B'), text: '', hint: 'a' }).id, 'b'); // clicked a, but opened b
+  assert.equal(leadForPage(leads, { url: at('00C'), text: 'Record BLD26-00009', hint: 'a' }), null);
+  assert.equal(leadForPage(leads, { url: at('00C'), text: 'Record BLD26-00001:', hint: 'a' }).id, 'a');
+  assert.match(stepFor(leads[0]).url, /CapDetail.*#sparrow=a$/);
+  assert.match(stepFor({ ...leads[0], detail: 'done', contacts: [{ company: 'Blue Oak Homes' }], city: 'Boise' }).url, /google.*Blue%20Oak%20Homes%20Boise%20phone#sparrow=a$/);
+});
+test('Sync: contacts are read from other permit systems, and numbers come with the words beside them', () => {
+  const d = readPermit('Permit Number: 1234\nContractor: Blue Oak Homes LLC\nPhone: 208-555-0144\nEmail: office@example.com\nStatus: Issued');
+  assert.deepEqual([d.contacts[0].company, d.contacts[0].phone, d.contacts[0].email], ['Blue Oak Homes LLC', '(208) 555-0144', 'office@example.com']);
+  assert.deepEqual(numbersOn('Blue Oak Homes\nCall (208) 555-0144\nTracking 20855501449999\nbob@example.com').map(n => [n.phone || n.email, n.near]), [['(208) 555-0144', 'Blue Oak Homes'], ['bob@example.com', 'Blue Oak Homes']]);
+});
+test('Sync: permit lists from any city are read by their own headings', () => {
+  const [l, ...rest] = readList({ tables: [[{ 'Permit #': 'B-100', 'Permit Type': 'New Residential', 'Issue Date': us(3), Address: '12 Main St', Contractor: 'Blue Oak Homes LLC', Valuation: '$310,000', link: 'https://staridpermit.portal.iworq.net/STARIDPERMIT/permit/600/1' }, { 'Permit #': 'E-7', 'Permit Type': 'Electrical Permit', 'Issue Date': us(3), Address: '12 Main St' }], [{ Menu: 'Home' }]] }, builtins().find(s => s.report === 'star'));
+  assert.equal(rest.length, 0); assert.deepEqual([l.no, l.city, l.value, l.contacts[0].company, l.detail, l.stage], ['B-100', 'Star', 310000, 'Blue Oak Homes LLC', 'manual', 'awarded']);
+  const c = readList({ text: `Permit Number RES-1-2026\nApplied Date ${us(4)}\nType Residential New\nStatus In Review\nMain Parcel 1\nAddress 5 Oak St Nampa ID 83686\nDescription New house\nPermit Number RES-2-2026\nApplied Date ${us(5)}\nType Residential Remodel\nAddress 6 Oak St Nampa ID 83686` }, builtins().find(s => s.report === 'nampa'));
+  assert.deepEqual(c.map(x => [x.no, x.applied, x.stage]), [['RES-1-2026', day(4), 'upcoming'], ['RES-2-2026', day(5), 'upcoming']]);
+});
+test('Caldwell: the spreadsheet report is read, also when its columns are split over pages', async () => {
+  const head = [[20, 740, 'Type'], [110, 740, 'Subtype'], [230, 740, 'Permit#'], [300, 740, 'Address'], [390, 740, 'Status'], [430, 740, 'Contractor'], [500, 740, 'Valuation'], [550, 740, 'Issue Date']];
+  const r = await readReport(pdf([...head, [20, 725, 'Residential Building Permit'], [110, 725, 'New Construction'], [230, 725, 'BR26-000001'], [300, 725, '12 Main St'], [390, 725, 'Issued'], [430, 725, 'Blue Oak Homes'], [500, 725, '$310,000.00'], [550, 725, us(9)],
+    [110, 710, 'Addition'], [230, 710, 'BR26-000002'], [300, 710, '14 Main St'], [390, 710, 'Issued'], [430, 710, 'Cedar Ridge'], [500, 710, '$40,000.00'], [550, 710, us(8)], [20, 690, 'Total Records: 2'],
+    [20, 670, 'Bonding'], [230, 670, 'BND-1']]), builtins(), { city: 'Caldwell' });
+  assert.deepEqual(r.leads.map(l => [l.no, l.address, l.value, l.contacts[0].company]), [['BR26-000001', '12 Main St', 310000, 'Blue Oak Homes'], ['BR26-000002', '14 Main St', 40000, 'Cedar Ridge']]);
+  const L = (page, y, ...c) => Object.assign(c, { page, y });
+  const rows = gridRows([L(1, 700, [20, 'Type'], [110, 'Subtype'], [230, 'Permit#']), L(1, 680, [20, 'Residential Permit'], [110, 'New Construction'], [230, 'BR26-000003']), L(2, 700, [20, 'Address'], [110, 'Contractor'], [230, 'Valuation']), L(2, 680, [20, '9 Elm St'], [110, 'Sage Homes'], [230, '$250,000'])]);
+  const [s] = rowsToLeads(rows, cw(), day(5)).values(); assert.deepEqual([s.no, s.address, s.value, s.issued], ['BR26-000003', '9 Elm St', 250000, day(5)]);
+  assert.equal(reportMonth('may-2026.pdf'), '2026-05-31');
+  await assert.rejects(readReport(pdf(head.concat([[20, 725, 'Residential'], [230, 725, 'BR1']])), builtins()), /Which city/);
 });
