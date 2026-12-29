@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { extname, join, normalize as norm, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, fillPhones, bestContact, companyKey, titleOf } from './public/core.js';
+import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, fillPhones, companyKey } from './public/core.js';
 import { openDb } from './lib/db.js';
 import { makeScanner, EVERY } from './lib/scan.js';
 import { searchPlaces, nearestPlace, coverage, locate } from './lib/places.js';
@@ -13,7 +13,7 @@ import { phone, email, toNumber } from './lib/normalize.js';
 import { parseDetail } from './lib/accela.js';
 import { readReport } from './lib/reports.js';
 import { get } from './lib/net.js';
-import { applyBook, leadForPage, lookup, numbersOn, reachable, readList, readPermit, stepFor } from './lib/sync.js';
+import { applyBook, govPage, leadForPage, linksOnPage, pageKey, readList, readPermit } from './lib/sync.js';
 import { zip } from './lib/zip.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url)), PUB = join(ROOT, 'public');
@@ -30,7 +30,7 @@ const nearest = r => RADII.reduce((a, b) => Math.abs(b - r) < Math.abs(a - r) ? 
 const DEFAULTS = { place: { name: 'Boise, ID', lat: 43.615, lng: -116.202 }, radius: 40, service: 'dumpster', company: '', me: '', saved: [], emailSubject: '', emailBody: '' };
 const settings = () => { const { every, ...s } = { ...DEFAULTS, ...db.get('settings', {}) }; s.place ||= DEFAULTS.place; s.radius = nearest(s.radius); return s; };
 const scanner = makeScanner(db, settings);
-for (const b of builtins()) if (b.kind === 'report') db.putSource({ ...db.sources().find(s => s.id === b.id), ...b }); // keeps what was learned, refreshes the rest
+for (const b of builtins()) { const was = db.sources().find(s => s.id === b.id); if (was || b.kind === 'report') db.putSource({ ...was, ...b }); } // keeps what was learned, refreshes the rest
 let secret = db.get('secret'); if (!secret) db.set('secret', secret = randomBytes(32).toString('hex'));
 const token = () => createHmac('sha256', secret).update(createHash('sha256').update(PASSWORD).digest()).digest('hex');
 const same = (a, b) => { const h = x => createHash('sha256').update(String(x)).digest(); return timingSafeEqual(h(a), h(b)); };
@@ -51,61 +51,34 @@ function keepLeads(id, leads) {
 async function importReport(bytes, hint) { const r = await readReport(bytes, db.sources(), hint); return keepLeads(r.src.id, r.leads); }
 
 // ---------- syncing contacts from pages the person opens ----------
-const allLeads = () => fillPhones(applyBook(db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10)), db.get('book', {})));
 const cityFor = (host, name) => { const all = db.sources().filter(s => s.kind === 'report'); return all.find(s => s.city === name) || all.find(s => s.hosts?.some(h => host === h || host.endsWith('.' + h))); };
 const hostOf = u => { try { return new URL(u).host.toLowerCase(); } catch { return ''; } };
-const brief = l => { const b = bestContact(l); return { id: l.id, no: l.no, title: titleOf(l), who: b?.company || b?.name || null, address: l.address, city: l.city }; };
-/** The next lead in the queue that still has no phone or email. Leads the last sync filled in drop out by themselves. */
-function nextUp(gone = []) {
-  const byId = new Map(allLeads().map(l => [l.id, l])), crm = db.crm();
-  const ids = db.get('queue', []).filter(id => { const l = byId.get(id); return l && !gone.includes(id) && !reachable(l, crm[id]) && !crm[id]?.dnc && !crm[id]?.hidden; });
-  db.set('queue', ids);
-  return { next: ids.length ? stepFor(byId.get(ids[0])).url : null, left: ids.length };
-}
 const sync = {
-  'POST /api/sync/start': b => {
-    if (!Array.isArray(b.ids) || !b.ids.length) throw bad('Nothing to sync');
-    db.set('queue', [...new Set(b.ids.slice(0, 5000).map(x => str(x, 200)))]); const n = nextUp();
-    if (!n.next) throw bad('Every one of these already has a contact'); return n;
+  // A click on Sync: where the helper should go, and what to type into the city's search box when the permit's own page is not known yet.
+  'POST /api/sync/open': b => {
+    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); return { url: s.site, city: s.city }; }
+    const l = needLead(b.leadId), g = govPage(l, db.sources()); if (!g) throw bad('No government page is known for this one');
+    return { ...g, leadId: l.id, no: l.no, address: l.address };
   },
-  'POST /api/sync/page': b => {
-    const url = str(b.url, 2000), l = leadForPage(allLeads(), { url, text: '' }) || (b.leadId && db.lead(str(b.leadId))) || null, src = cityFor(hostOf(url));
-    if (!l || (src && hostOf(url) !== hostOf(l.link))) return { mode: src ? 'city' : null };
-    return { mode: hostOf(url) === hostOf(l.link) ? 'permit' : 'lookup', lead: brief(l), lookup: lookup(l).url };
-  },
-  'POST /api/sync/read': b => {
-    const url = str(b.url, 2000), text = String(b.text || '').slice(0, 400000), leads = allLeads();
-    if (b.numbers) return { numbers: numbersOn(text) };
-    const l = leadForPage(leads, { url, text, hint: b.leadId }); if (!l) return { match: false };
-    const d = readPermit(text), people = d.contacts.filter(c => c.phone || c.email || c.name || c.company);
-    if (!people.length) return { match: true, saved: false, lead: brief(l), numbers: numbersOn(text) };
-    const now = scanner.apply(l.id, { ...d, contacts: people }), reach = people.some(c => c.phone || c.email);
-    const names = new Set(people.filter(c => c.phone).map(c => companyKey(c.company)).filter(k => k.length > 5));
-    const also = leads.filter(x => x.id !== l.id && !reachable(x) && x.contacts.some(c => names.has(companyKey(c.company)))).length;
-    return { match: true, saved: true, reach, also, lead: brief(now), contacts: people, numbers: reach ? [] : numbersOn(text), ...(reach ? nextUp([l.id]) : {}) };
-  },
-  'POST /api/sync/pick': b => {
-    const l = needLead(b.leadId), p = phone(b.phone), e = email(b.email), who = bestContact(l); if (!p && !e) throw bad('That number is not complete');
-    if (companyKey(who?.company).length > 5) { const book = db.get('book', {}), k = companyKey(who.company); book[k] = { phone: p || book[k]?.phone || null, email: e || book[k]?.email || null }; db.set('book', book); }
-    else { const c = { status: 'new', ...db.crmOne(l.id) }; c.contact = { role: 'added', name: who?.name || null, company: who?.company || null, phone: p, email: e }; db.putCrm(l.id, c); }
-    return nextUp([l.id]);
-  },
-  'POST /api/sync/next': b => {
-    const l = b.skip && db.lead(str(b.skip)), k = l && companyKey(bestContact(l)?.company); // skipping a company skips all its jobs
-    return nextUp(!l ? [] : [l.id, ...(k?.length > 5 ? allLeads().filter(x => x.contacts.some(c => companyKey(c.company) === k)).map(x => x.id) : [])]);
-  },
-  'POST /api/sync/list': b => {
-    let src = cityFor(hostOf(b.url), b.city); if (src && !b.city && !String(b.text).toLowerCase().includes(src.city.toLowerCase())) src = null; // some permit sites serve many cities
-    if (!src) throw Object.assign(bad('Which city is this?'), { choose: db.sources().filter(s => s.kind === 'report').map(s => s.city) });
-    const leads = readList(b, src).map(l => ({ ...l, approx: true, ...locate(l.address, src) })); if (!leads.length) throw bad('No permit list was found on this page. Run a search first, then try again.');
-    return keepLeads(src.id, leads);
+  // The page now on the person's screen. Anything that does not match a permit here is ignored.
+  'POST /api/sync/capture': b => {
+    const url = str(b.url, 2000), text = String(b.text || '').slice(0, 400000), tables = Array.isArray(b.tables) ? b.tables : [], out = { linked: 0 };
+    const all = db.sources(), src = cityFor(hostOf(url), b.city && str(b.city)), since = db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10));
+    if (b.city && src) { const got = readList({ tables, text }, src).map(l => ({ ...l, approx: true, ...locate(l.address, src) })); if (got.length) return { ...out, list: keepLeads(src.id, got) }; }
+    db.tx(() => { for (const [l, link] of linksOnPage(tables, since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url)))) if (l.link !== link && !pageKey(l.link)) { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, link, detail: l.detail === 'done' ? 'done' : 'manual' }); out.linked++; } });
+    if (tables.some(t => t?.length > 1 && t.some(r => r?.link)) && !pageKey(url)) return out; // a list of permits, not one permit
+    const l = leadForPage(since, { url, text, hint: b.leadId }); if (!l) return out;
+    const d = readPermit(text), people = d.contacts.filter(c => c.phone || c.email || c.name || c.company); if (!people.length) return { ...out, match: true };
+    const same = (a, c) => companyKey(a.company || a.name) === companyKey(c.company || c.name);
+    scanner.apply(l.id, { ...d, contacts: [...people, ...l.contacts.filter(c => !people.some(a => same(a, c)))].slice(0, 8) });
+    return { ...out, match: true, saved: true, leadId: l.id, reach: people.some(c => c.phone || c.email) };
   },
 };
 /** The browser helper, made for this exact address so there is nothing to set up. */
 function helper(req) {
   const h = String(req.headers.host || ''); if (!/^[a-z0-9.-]+(:\d+)?$/i.test(h)) throw bad('Open Sparrow by its web address first');
   const site = `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${h}`, dir = join(ROOT, 'extension'), read = f => readFileSync(join(dir, f), 'utf8');
-  const cities = [...new Set([...builtins().filter(s => s.kind === 'accela').map(s => new URL(s.base).host), ...builtins().flatMap(s => s.hosts || [])])].map(c => `https://${c.split('.').length > 2 && !/\.gov$/.test(c) ? c : '*.' + c}/*`).concat('https://www.google.com/search*');
+  const cities = [...new Set([...builtins().filter(s => s.kind === 'accela').map(s => new URL(s.base).host), ...builtins().flatMap(s => s.hosts || [])])].map(c => `https://${c.split('.').length > 2 && !/\.gov$/.test(c) ? c : '*.' + c}/*`).concat('https://*.iworq.net/*', 'https://maps.canyoncounty.id.gov/*');
   const m = JSON.parse(read('manifest.json').replaceAll('SPARROW', site)), fill = a => a.flatMap(x => x === 'CITIES' ? cities : [x]);
   m.host_permissions = fill(m.host_permissions); for (const c of m.content_scripts) c.matches = fill(c.matches);
   return zip([['manifest.json', JSON.stringify(m, null, 2)], ['config.js', `const SPARROW = ${JSON.stringify(site)};\n`], ...['background.js', 'page.js', 'site.js'].map(f => [f, read(f)]), ['icon.png', readFileSync(join(PUB, 'icons/192.png'))]].map(([n, d]) => [`sparrow-sync/${n}`, d]));

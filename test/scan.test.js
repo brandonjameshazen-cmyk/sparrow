@@ -199,7 +199,7 @@ test('A new development becomes an early lead with its city, size and place', as
   } finally { globalThis.fetch = real; }
 });
 
-const { pageKey, leadForPage, readPermit, numbersOn, readList, stepFor, gridRows, rowsToLeads, reportMonth } = await import('../lib/sync.js');
+const { pageKey, leadForPage, readPermit, readList, govPage, linksOnPage, gridRows, rowsToLeads, reportMonth } = await import('../lib/sync.js');
 const cw = () => builtins().find(s => s.report === 'caldwell');
 test('Sync: a page only fills in the permit it is about', () => {
   const at = n => `https://permits.cityofboise.org/CitizenAccess/Cap/CapDetail.aspx?Module=Building&capID1=26CAP&capID2=00000&capID3=${n}&agencyCode=BOISE`;
@@ -208,13 +208,11 @@ test('Sync: a page only fills in the permit it is about', () => {
   assert.equal(leadForPage(leads, { url: at('00B'), text: '', hint: 'a' }).id, 'b'); // clicked a, but opened b
   assert.equal(leadForPage(leads, { url: at('00C'), text: 'Record BLD26-00009', hint: 'a' }), null);
   assert.equal(leadForPage(leads, { url: at('00C'), text: 'Record BLD26-00001:', hint: 'a' }).id, 'a');
-  assert.match(stepFor(leads[0]).url, /CapDetail.*#sparrow=a$/);
-  assert.match(stepFor({ ...leads[0], detail: 'done', contacts: [{ company: 'Blue Oak Homes' }], city: 'Boise' }).url, /google.*Blue%20Oak%20Homes%20Boise%20phone#sparrow=a$/);
+  assert.equal(leadForPage([{ id: 'k', no: '589', address: '3656 E Fitz Roy St', link: null }], { url: 'https://portal.iworq.net/KUNA/permit/600/1', text: 'Site Address 3656 E. Fitz Roy St.', hint: 'k' }).id, 'k');
 });
-test('Sync: contacts are read from other permit systems, and numbers come with the words beside them', () => {
+test('Sync: contacts are read from other permit systems', () => {
   const d = readPermit('Permit Number: 1234\nContractor: Blue Oak Homes LLC\nPhone: 208-555-0144\nEmail: office@example.com\nStatus: Issued');
   assert.deepEqual([d.contacts[0].company, d.contacts[0].phone, d.contacts[0].email], ['Blue Oak Homes LLC', '(208) 555-0144', 'office@example.com']);
-  assert.deepEqual(numbersOn('Blue Oak Homes\nCall (208) 555-0144\nTracking 20855501449999\nbob@example.com').map(n => [n.phone || n.email, n.near]), [['(208) 555-0144', 'Blue Oak Homes'], ['bob@example.com', 'Blue Oak Homes']]);
 });
 test('Sync: permit lists from any city are read by their own headings', () => {
   const [l, ...rest] = readList({ tables: [[{ 'Permit #': 'B-100', 'Permit Type': 'New Residential', 'Issue Date': us(3), Address: '12 Main St', Contractor: 'Blue Oak Homes LLC', Valuation: '$310,000', link: 'https://staridpermit.portal.iworq.net/STARIDPERMIT/permit/600/1' }, { 'Permit #': 'E-7', 'Permit Type': 'Electrical Permit', 'Issue Date': us(3), Address: '12 Main St' }], [{ Menu: 'Home' }]] }, builtins().find(s => s.report === 'star'));
@@ -233,4 +231,16 @@ test('Caldwell: the spreadsheet report is read, also when its columns are split 
   const [s] = rowsToLeads(rows, cw(), day(5)).values(); assert.deepEqual([s.no, s.address, s.value, s.issued], ['BR26-000003', '9 Elm St', 250000, day(5)]);
   assert.equal(reportMonth('may-2026.pdf'), '2026-05-31');
   await assert.rejects(readReport(pdf(head.concat([[20, 725, 'Residential'], [230, 725, 'BR1']])), builtins()), /Which city/);
+});
+test('Sync: every lead goes to a government page, and a list on screen teaches the exact address', () => {
+  const src = builtins(), of = c => src.find(s => s.city === c), at = l => govPage(l, src);
+  assert.equal(at({ source: of('Kuna').id, no: '58908', city: 'Kuna', link: of('Kuna').home }).url, 'https://portal.iworq.net/KUNA/permits/600');
+  assert.match(at({ source: of('Nampa').id, no: 'RES-1-2026', city: 'Nampa', link: null }).url, /nampaid-energovpub.*st=RES-1-2026$/);
+  const plan = src.find(s => s.plans); assert.match(at({ source: plan.id, no: 'H-1', city: 'Eagle', link: plan.home }).url, /EAGLE_permit/);
+  assert.equal(at({ source: src.find(s => s.county).id, no: 'BP1', city: 'Caldwell' }).noPhones, true);
+  const link = 'https://portal.iworq.net/KUNA/permit/600/777', l = { id: 'k', no: '58908', address: '120 W Allspice Ct' };
+  assert.deepEqual(linksOnPage([[{ 'Permit #': '58908', 'Site Address': 'x', link }, { 'Permit #': '1', link }]], [l]), [[l, link]]);
+  const db = openDb(':memory:'), base = { id: 'k', source: 's', no: '58908', applied: day(2), stage: 'upcoming', tags: [], contacts: [{ company: 'Kuna Homes' }], link: 'home' };
+  db.saveLead(base); db.saveLead({ ...base, link, detail: 'manual' }); db.saveLead(base); assert.equal(db.lead('k').link, link); // a rescan keeps what was learned
+  db.saveLead({ ...base, link, detail: 'done', contacts: [{ name: 'Dana', phone: '(208) 555-0101' }] }); db.saveLead(base); assert.equal(db.lead('k').contacts[0].name, 'Dana'); db.close();
 });

@@ -121,7 +121,7 @@ export function fillPhones(leads) {
 export const contactsOf = lead => (lead.contacts || []).filter((c, i, all) => (c.name || c.company || c.phone || c.email)
   && !all.slice(0, i).some(x => x.phone === c.phone && (x.email || null) === (c.email || null) && (x.name || '').toLowerCase() === (c.name || '').toLowerCase()));
 export function bestContact(lead) {
-  const rank = { added: 0, contractor: 1, applicant: 2, architect: 4, owner: 3 };
+  const rank = { added: 0, applicant: 1, contractor: 2, owner: 3, architect: 4 };
   return contactsOf(lead).map((c, i) => [(c.phone ? 0 : 10) + (c.email ? 0 : 5) + (rank[c.role] ?? 5) + i / 10, c])
     .sort((a, b) => a[0] - b[0])[0]?.[1] || null;
 }
