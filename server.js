@@ -13,7 +13,7 @@ import { phone, email, toNumber } from './lib/normalize.js';
 import { parseDetail } from './lib/accela.js';
 import { readReport } from './lib/reports.js';
 import { get } from './lib/net.js';
-import { downHosts, hostOf, isDown, isErrorPage, recheck, sawDown } from './lib/up.js';
+import { downHosts, hostOf, isDown, isErrorPage, isFailedPage, recheck, sawDown } from './lib/up.js';
 import { applyBook, govPage, leadForPage, linksOnPage, pageKey, readList, readPermit } from './lib/sync.js';
 import { zip } from './lib/zip.js';
 
@@ -56,6 +56,15 @@ const cityFor = (host, name) => { const all = db.sources().filter(s => s.kind ==
 /** The cities whose permit site is not answering right now. */
 const downNow = () => { const h = downHosts(); return h.map(host => { const at = db.sources().filter(s => hostOf(s.search || s.base) === host); return { host, name: at.find(s => s.city)?.city || at[0]?.name.replace(/, ID$/, '') || host, ids: at.map(s => s.id) }; }); };
 const downName = url => downNow().find(d => d.host === hostOf(url))?.name;
+/** The leads from a list that still need their contact, split by whether the permit's own page is known. */
+function waiting(ids, skip = []) {
+  const all = db.sources(), no = new Set(skip), crm = db.crm(), exact = [], rest = [];
+  for (const id of (Array.isArray(ids) ? ids : []).slice(0, 3000)) {
+    const l = no.has(id) ? null : db.lead(str(id)); if (!l || l.detail === 'done' || crm[l.id]?.dnc || l.contacts.some(c => c.phone || c.email)) continue;
+    const g = govPage(l, all); if (g && !g.noPhones) (g.exact ? exact : rest).push({ l, g });
+  }
+  return { exact, rest };
+}
 const sync = {
   // A click on Sync: where the helper should go, and what to type into the city's search box when the permit's own page is not known yet.
   'POST /api/sync/open': async b => {
@@ -64,11 +73,24 @@ const sync = {
     if (await isDown(g.url)) return { down: downName(g.url) };
     return { ...g, leadId: l.id, no: l.no, address: l.address };
   },
+  // Working through one city: the next permit whose own page is known, or the city's permit list when none are known yet.
+  'POST /api/sync/next': async b => {
+    const { exact, rest } = waiting(b.ids, b.skip), x = exact[0] || rest[0]; if (!x) return { end: true };
+    if (await isDown(x.g.url, true)) return { down: downName(x.g.url) };
+    if (!exact.length && b.start) return { url: x.g.search, batch: true, left: rest.length };
+    return { ...x.g, leadId: x.l.id, no: x.l.no, address: x.l.address, left: exact.length + rest.length };
+  },
   'POST /api/sync/recheck': async () => { await recheck(); return { down: downNow() }; },
   // The page now on the person's screen. Anything that does not match a permit here is ignored.
-  'POST /api/sync/capture': b => {
+  'POST /api/sync/capture': async b => {
+    const r = await capture(b); if (!Array.isArray(b.ids)) return r;
+    const w = waiting(b.ids, [...(b.skip || []), r.leadId || b.leadId]); return { ...r, exact: w.exact.length, left: w.exact.length + w.rest.length };
+  },
+};
+async function capture(b) {
     const url = str(b.url, 2000), text = String(b.text || '').slice(0, 400000), tables = Array.isArray(b.tables) ? b.tables : [], out = { linked: 0 };
     if (isErrorPage(text)) { sawDown(url); const n = downName(url); return { down: n, error: `${n}'s permit site is down right now` }; }
+    if (isFailedPage(text)) { if (await isDown(url, true)) { const n = downName(url); return { down: n, error: `${n}'s permit site is down right now` }; } return { failed: true, error: 'The city could not load that permit' }; }
     const all = db.sources(), src = cityFor(hostOf(url), b.city && str(b.city)), since = db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10));
     if (b.city && src) { const got = readList({ tables, text }, src).map(l => ({ ...l, approx: true, ...locate(l.address, src) })); if (got.length) return { ...out, list: keepLeads(src.id, got) }; }
     db.tx(() => { for (const [l, link] of linksOnPage(tables, since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url)))) if (l.link !== link && !pageKey(l.link)) { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, link, detail: l.detail === 'done' ? 'done' : 'manual' }); out.linked++; } });
@@ -78,8 +100,7 @@ const sync = {
     const same = (a, c) => companyKey(a.company || a.name) === companyKey(c.company || c.name);
     scanner.apply(l.id, { ...d, contacts: [...people, ...l.contacts.filter(c => !people.some(a => same(a, c)))].slice(0, 8) });
     return { ...out, match: true, saved: true, leadId: l.id, reach: people.some(c => c.phone || c.email) };
-  },
-};
+}
 /** The browser helper, made for this exact address so there is nothing to set up. */
 function helper(req) {
   const h = String(req.headers.host || ''); if (!/^[a-z0-9.-]+(:\d+)?$/i.test(h)) throw bad('Open Sparrow by its web address first');

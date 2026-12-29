@@ -97,3 +97,4 @@ nav a{flex:1;flex-direction:column;gap:2px;font-size:12px;padding:7px 2px;positi
 #banner:empty,#cities:empty{display:none}
 .steps{margin:0;padding-left:22px;display:grid;gap:16px}.steps li>*+*{margin-top:8px}.steps code{padding:9px 12px;border:1px solid var(--line);border-radius:10px;font:inherit;font-weight:600}
 .lead.synced{border-color:#8fd0b0;background:#f6fcf9}
+.citysync{flex-wrap:wrap;margin:0 0 16px}

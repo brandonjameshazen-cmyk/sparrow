@@ -19,7 +19,7 @@ async function jobOf(tab) {
 }
 // One tab is used for every permit, so a hundred syncs do not leave a hundred tabs.
 async function open(m, from) {
-  const { work } = await S.get('work'), old = work && await chrome.tabs.get(work).catch(() => null), job = { leadId: m.leadId, city: m.city, no: m.no, address: m.address, exact: m.exact };
+  const { work } = await S.get('work'), old = work && await chrome.tabs.get(work).catch(() => null), job = { leadId: m.leadId, city: m.city, no: m.no, address: m.address, exact: m.exact, batch: m.batch };
   if (old && old.windowId === from.windowId) {
     await S.set({ [key(old.id)]: job }); mark(old.id, '', 'Sparrow Sync');
     if (old.url?.split('#')[0] === m.url.split('#')[0]) { await chrome.tabs.update(old.id, { url: m.url, active: true }); return chrome.tabs.reload(old.id); }
@@ -27,6 +27,14 @@ async function open(m, from) {
   }
   const t = await chrome.tabs.create({ url: 'about:blank', active: true, index: from.index + 1, windowId: from.windowId });
   await S.set({ work: t.id, [key(t.id)]: job }); await chrome.tabs.update(t.id, { url: m.url });
+}
+// The permits of one city, worked through in the same tab: one press by you opens one permit.
+async function next(tab, start) {
+  const { queue } = await S.get('queue'), job = await jobOf(tab); if (!queue) return { end: true };
+  if (job?.leadId) queue.seen.push(job.leadId); await S.set({ queue });
+  const r = await call('sync/next', { ids: queue.ids, skip: queue.seen, start }); if (r.down) await tell(r); if (!r.url) return r;
+  await S.set({ [key(tab.id)]: { leadId: r.leadId, no: r.no, address: r.address, exact: r.exact, batch: r.batch } }); mark(tab.id, '', 'Sparrow Sync'); await tell({ opened: r.leadId });
+  await chrome.tabs.update(tab.id, { url: r.url }); return r;
 }
 async function result(tab, r) {
   if (r.error) mark(tab.id, '!', r.error, '#b3261e');
@@ -48,9 +56,10 @@ const isPdf = async tab => (await chrome.scripting.executeScript({ target: { tab
 
 chrome.runtime.onMessage.addListener((m, { tab }, reply) => {
   (async () => {
-    if (m.do === 'open') { if (!tab.url.startsWith(SPARROW + '/') || !/^https:\/\//.test(m.url)) return {}; await open(m, tab); return {}; }
+    if (m.do === 'open') { if (!tab.url.startsWith(SPARROW + '/') || !/^https:\/\//.test(m.url)) return {}; await S.set({ queue: { ids: m.ids || [], seen: [] } }); await open(m, tab); return {}; }
+    if (m.do === 'next') return next(tab);
     if (m.do === 'job') return { job: await jobOf(tab) };
-    if (m.do === 'capture') { const job = await jobOf(tab), r = await call('sync/capture', { ...m.page, leadId: job?.leadId, city: job?.city }); await result(tab, r); return r; }
+    if (m.do === 'capture') { const job = await jobOf(tab), { queue } = await S.get('queue'), r = await call('sync/capture', { ...m.page, leadId: job?.leadId, city: job?.city, ...(queue?.ids.length && !job?.city && { ids: queue.ids, skip: queue.seen }) }); await result(tab, r); return r; }
     return {};
   })().then(reply, () => reply({}));
   return true;
