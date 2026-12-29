@@ -26,26 +26,59 @@
     if (going) return; going = true; show('Opening the next permit'); const r = await chrome.runtime.sendMessage({ do: 'next' }).catch(() => ({ error: 'Reload this page and try again' }));
     if (!r?.url) { going = false; show(r?.down ? `${r.down}'s site is down right now` : r?.error || 'This city is done. Go back to Sparrow.'); }
   }
-  function show(text, button) {
+  let act = next;
+  function show(text, button, does = next) {
+    act = does;
     if (!bar) {
       const host = document.createElement('div'), root = host.attachShadow({ mode: 'closed' }); host.style.cssText = 'all:initial;position:fixed;right:20px;bottom:20px;z-index:2147483647';
       root.innerHTML = '<style>div{display:flex;gap:12px;align-items:center;background:#0f2233;color:#fff;font:600 15px system-ui,sans-serif;padding:8px;border-radius:12px;box-shadow:0 6px 24px #0005;min-height:40px}span:not(:empty){padding:0 8px}button{font:inherit;color:#fff;background:#0b60df;border:0;border-radius:8px;padding:11px 16px;cursor:pointer}button:hover{background:#0a52bf}button:focus-visible{outline:3px solid #9cc4ff}button[hidden]{display:none}</style><div role="status"><span></span><button></button></div>';
-      bar = { host, say: root.querySelector('span'), go: root.querySelector('button') }; bar.go.addEventListener('click', e => { if (e.isTrusted) next(); });
-      document.addEventListener('keydown', e => { if (e.isTrusted && e.altKey && !e.repeat && e.code === 'KeyN' && !bar.go.hidden) { e.preventDefault(); next(); } }, true);
+      bar = { host, say: root.querySelector('span'), go: root.querySelector('button') }; bar.go.addEventListener('click', e => { if (e.isTrusted) act(); });
+      document.addEventListener('keydown', e => { if (e.isTrusted && e.altKey && !e.repeat && e.code === 'KeyN' && !bar.go.hidden) { e.preventDefault(); act(); } }, true);
       document.documentElement.append(host);
     }
     bar.say.textContent = text; bar.go.hidden = !button; bar.go.textContent = button || ''; bar.go.title = 'Alt+N';
   }
   function offer(r) {
-    if (going || !r || r.exact === undefined || /just a moment|attention required/i.test(document.title)) return; // leave the city's own checks alone
+    if (going || busy || offered || !r || r.exact === undefined || /just a moment|attention required/i.test(document.title)) return; // leave the city's own checks alone
     const n = r.left, more = n ? `Next permit (${n} left)` : '';
     if (r.down) show(r.error); else if (r.failed) show(r.error, more);
     else if (r.saved) show(r.reach ? 'Saved to Sparrow' : 'No phone or email on this one', more);
     else if (job.batch) r.exact ? show(`${r.exact} ${r.exact === 1 ? 'permit' : 'permits'} ready`, 'Open the first one') : show('Search for the last 60 days, then Sparrow takes it from here');
     else if (r.match || Date.now() - began > 6000) show('', n ? 'Skip to the next permit' : '');
-    if (r.saved && !n) bar.say.textContent += '. This city is done.';
+    if (r.quiet) show(`${r.quiet}'s permit pages list no phone numbers, so you can stop here`);
+    else if (r.saved && !n) bar.say.textContent += '. This city is done.';
   }
 
+  // ---------- a city page that links to its permit reports ----------
+  const REPORT = /report|(weekly|monthly).{0,3}permits|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-_ ,]*20\d\d/i, OTHER = /applic|checklist|fee|form\b|handout|guide|summary|instruct|submittal|inspection/i;
+  const files = () => { const seen = new Map(); for (const a of document.querySelectorAll('a[href]')) { const name = a.textContent.replace(/\s+/g, ' ').trim().slice(0, 150); let u; try { u = new URL(a.href); } catch { continue; } const t = `${name} ${decodeURI(u.pathname).split('/').pop()}`; if (/^https:/.test(a.href) && /\.pdf$|DocumentCenter\/View\//i.test(u.pathname) && REPORT.test(t) && !OTHER.test(t)) seen.set(u.href.split('#')[0], name); } return [...seen].map(([url, name]) => ({ url, name })); };
+  let offered = '', busy = false;
+  async function reports() {
+    if (busy || going || /just a moment|attention required/i.test(document.title)) return; const f = files(), sig = f.map(x => x.url).join(); if (!f.length || sig === offered) return; offered = sig;
+    offerReports(await chrome.runtime.sendMessage({ do: 'reports', files: f }).catch(() => null));
+  }
+  const count = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  function offerReports(r, done = '') {
+    const n = r?.fresh?.length; if (!r?.city) return;
+    if (!n) return show(`${done}${r.city} is up to date`);
+    if (r.open) show(`${done}${count(n, 'new report')}`, n === 1 ? 'Add it to Sparrow' : 'Add them all to Sparrow', () => addAll(n)); else show(`${done}${count(n, 'new report')}`, done ? 'Add the next one' : 'Add the newest one', () => addOne(r));
+  }
+  async function addAll(total) {
+    if (busy) return; busy = true; let got = 0, left = total, r;
+    do { show(`Reading reports, ${total - left} of ${total} done`); r = await chrome.runtime.sendMessage({ do: 'reports', files: files(), load: true }).catch(() => ({ error: 'Reload this page and try again' })); if (r.error) break; got += r.count; if (r.left >= left) break; left = r.left; } while (left);
+    busy = false; show(r.error || (got ? `Done. ${count(got, 'permit')} read into Sparrow` : 'Those reports would not open')); 
+  }
+  // This city's files only open for people, so each press opens one.
+  async function addOne(r) {
+    if (busy) return; busy = true; const f = r.fresh[0]; show('Reading the report'); let x;
+    try {
+      const a = await fetch(f.url, { credentials: 'include' }), b = new Uint8Array(await a.arrayBuffer()); if (!a.ok || !new TextDecoder().decode(b.slice(0, 1024)).includes('%PDF')) throw 0;
+      let t = ''; for (let i = 0; i < b.length; i += 32768) t += String.fromCharCode(...b.subarray(i, i + 32768));
+      x = await chrome.runtime.sendMessage({ do: 'pdf', url: f.url, name: `${f.name} ${decodeURIComponent(new URL(f.url).pathname.split('/').pop())}`, city: r.city, data: btoa(t) });
+    } catch { x = { error: 'That report would not open here. Click it on the page instead.' }; }
+    busy = false; const rest = { ...r, fresh: r.fresh.slice(1) };
+    if (x.error) return show(x.error, rest.fresh.length ? 'Try the next one' : '', () => addOne(rest)); offerReports(rest, `${count(x.list.count, 'permit')} read. `);
+  }
   function fill() {
     if (!filled && job?.batch) {
       const d = inputs().filter(e => /date/i.test(label(e) + e.type)), at = [d.find(e => /start|from|begin/i.test(label(e))), d.find(e => /end|\bto\b|thru|through/i.test(label(e)))]; if (!at[0]) return; filled = true;
@@ -71,10 +104,11 @@
   }
   async function run() {
     const asked = globalThis.sparrowAsked; globalThis.sparrowAsked = false; clearInterval(timer); sent = '';
-    job = (await chrome.runtime.sendMessage({ do: 'job' }).catch(() => null))?.job; if (!job && !asked) return; // not opened from Sparrow
+    job = (await chrome.runtime.sendMessage({ do: 'job' }).catch(() => null))?.job; reports();
+    if (!job && !asked) { let n = 0; timer = setInterval(() => { if (++n > 8) clearInterval(timer); reports(); }, 1500); return; } // not opened from Sparrow: only report lists matter
     look();
     // Permit pages fill in piece by piece, so look again whenever the words on screen settle.
-    timer = setInterval(() => { if (document.hidden) return; const t = location.href + document.body.innerText.length; if (t !== was) { was = t; return; } look(); if (last && !bar) offer(last); }, 700);
+    timer = setInterval(() => { if (document.hidden) return; const t = location.href + document.body.innerText.length; if (t !== was) { was = t; return; } reports(); look(); if (last && !bar) offer(last); }, 700);
   }
   globalThis.sparrowRun = run; run();
 })();

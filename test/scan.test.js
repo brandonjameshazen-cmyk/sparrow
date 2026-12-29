@@ -5,7 +5,7 @@ import http from 'node:http';
 process.env.SPARROW_ALLOW_LOCAL = '1';
 const { scanSource, enrich } = await import('../lib/sources.js');
 const { openDb } = await import('../lib/db.js');
-const { stageOf, workTags, applyActivity, scoreLead } = await import('../public/core.js');
+const { stageOf, workTags, applyActivity, scoreLead, fillPhones, learnPhones } = await import('../public/core.js');
 const { searchPlaces } = await import('../lib/places.js');
 const { phone, toDate } = await import('../lib/normalize.js');
 const { assertPublic } = await import('../lib/net.js');
@@ -137,13 +137,13 @@ function pdf(cells) {
 }
 const { builtins, near } = await import('../lib/sources.js'), { readReport } = await import('../lib/reports.js'), { coverage } = await import('../lib/places.js');
 const MER = pdf([[223, 752, 'CITY OF MERIDIAN'], [154, 728, 'BUILDING PERMITS FOR THE MONTH'], [20, 671, 'RESIDENTIAL'], [206, 671, 'New'],
-  [15, 641, 'Permit # R-NEW-2026-0001'], [228, 641, 'Issued:'], [272, 641, '05/19/2026'], [375, 641, 'Valuation:'], [456, 641, '$200,500.25'], [15, 626, 'Address: 12 N TEST AVE'], [350, 626, 'Res.SQF:'], [400, 626, '1700'], [15, 610, 'Subdivision:'], [79, 610, 'SAMPLE SUB'], [15, 594, 'Owner (Private):'], [15, 578, 'Contractor:'], [78, 578, 'SAMPLE BUILDING'], [238, 578, '1 Main St'], [397, 578, 'Boise, ID 83702'], [506, 578, '2085550143'], [78, 567, 'GROUP LLC'], [15, 541, 'Project Description:'], [124, 541, 'Single family'], [124, 530, 'home'],
+  [15, 641, 'Permit # R-NEW-2026-0001'], [228, 641, 'Issued:'], [272, 641, us(9)], [375, 641, 'Valuation:'], [456, 641, '$200,500.25'], [15, 626, 'Address: 12 N TEST AVE'], [350, 626, 'Res.SQF:'], [400, 626, '1700'], [15, 610, 'Subdivision:'], [79, 610, 'SAMPLE SUB'], [15, 594, 'Owner (Private):'], [15, 578, 'Contractor:'], [78, 578, 'SAMPLE BUILDING'], [238, 578, '1 Main St'], [397, 578, 'Boise, ID 83702'], [506, 578, '2085550143'], [78, 567, 'GROUP LLC'], [15, 541, 'Project Description:'], [124, 541, 'Single family'], [124, 530, 'home'],
   [496, 525, '1 PERMITS'], [96, 522, 'New'], [209, 522, 'TOTAL VALUE: $200,500.25'], [20, 488, 'COMMERCIAL'], [206, 488, 'CO Walkthru'], [15, 458, 'Permit #'], [61, 458, 'C-CO-2026-0002'], [228, 458, 'Issued:'], [272, 458, '05/20/2026'], [15, 443, 'Project Description:'], [124, 443, 'Paperwork']]);
 const NAM = pdf([[146, 749, 'CITY OF NAMPA, Department of Building Safety'], [205, 731, 'Permit Activity Type Report'], [24, 641, 'Project Type: Residential'], [24, 615, 'Tax Account:'], [545, 615, '$9,500'], [24, 603, 'Permit Number:'], [102, 603, 'RES-1-2026'], [240, 603, 'Situs:'], [312, 603, '5 E Test St Nampa, Id 83686'], [24, 591, 'Issue Date:'], [102, 591, '05/21/2026'], [240, 591, 'Project Name:'], [312, 591, 'Reroof'], [24, 578, 'Scope of Work:'], [102, 578, 'Tear off and'], [102, 566, 'reroof'], [24, 554, 'Applicant'], [246, 554, 'Pat Example'], [414, 554, 'Sample Building Group'], [24, 542, 'Owner 1'], [246, 542, 'Lee Example']]);
 test('Meridian and Nampa reports are read into leads', async () => {
   const m = await readReport(MER, builtins()), [a] = m.leads;
   assert.equal(m.leads.length, 1); assert.equal(a.address, '12 N Test Ave'); assert.equal(a.value, 200500.25); assert.equal(a.sqft, 1700); assert.equal(a.desc, 'Single family home');
-  assert.deepEqual([a.contacts[0].company, a.contacts[0].phone, a.stage, a.issued], ['SAMPLE BUILDING GROUP LLC', '(208) 555-0143', 'awarded', '2026-05-19']); assert.ok(a.tags.includes('newbuild'));
+  assert.deepEqual([a.contacts[0].company, a.contacts[0].phone, a.stage, a.issued], ['SAMPLE BUILDING GROUP LLC', '(208) 555-0143', 'awarded', day(9)]); assert.ok(a.tags.includes('newbuild'));
   const [b] = (await readReport(NAM, builtins())).leads;
   assert.deepEqual([b.address, b.zip, b.value, b.desc], ['5 E Test St', '83686', 9500, 'Tear off and reroof'].map((x, i) => i === 3 ? 'Reroof. Tear off and reroof' : x));
   assert.deepEqual(b.contacts.map(c => c.role), ['applicant', 'owner']);
@@ -236,7 +236,7 @@ test('Sync: every lead goes to a government page, and a list on screen teaches t
   const src = builtins(), of = c => src.find(s => s.city === c), at = l => govPage(l, src);
   assert.equal(at({ source: of('Kuna').id, no: '58908', city: 'Kuna', link: of('Kuna').home }).url, 'https://portal.iworq.net/KUNA/permits/600');
   assert.match(at({ source: of('Nampa').id, no: 'RES-1-2026', city: 'Nampa', link: null }).url, /nampaid-energovpub.*st=RES-1-2026$/);
-  const plan = src.find(s => s.plans); assert.match(at({ source: plan.id, no: 'H-1', city: 'Eagle', link: plan.home }).url, /EAGLE_permit/);
+  const plan = src.find(s => s.plans); assert.match(at({ source: plan.id, no: 'H-1', city: 'Eagle', link: plan.home }).url, /iworq\.net\/EAGLE\/permits/);
   assert.equal(at({ source: src.find(s => s.county).id, no: 'BP1', city: 'Caldwell' }).noPhones, true);
   const link = 'https://portal.iworq.net/KUNA/permit/600/777', l = { id: 'k', no: '58908', address: '120 W Allspice Ct' };
   assert.deepEqual(linksOnPage([[{ 'Permit #': '58908', 'Site Address': 'x', link }, { 'Permit #': '1', link }]], [l]), [[l, link]]);
@@ -249,4 +249,10 @@ test('Sync: a city site that answers with an error is not opened, and one that o
   globalThis.fetch = async u => { assert.match(u, /Default\.aspx$/); return new Response('', { status, headers: status === 302 ? { location: '/CitizenAccess/Error.aspx?ErrorId=1' } : {} }); };
   try { assert.equal(await isDown(url), true); assert.deepEqual(downHosts(), ['permits.cityofboise.org']); status = 302; assert.equal(await isDown(url), true); status = 403; assert.equal(await isDown(url), false); assert.deepEqual(downHosts(), []); } finally { globalThis.fetch = real; }
   assert.ok(isErrorPage('Bad gateway Error code 502 Visit cloudflare.com for more information.')); assert.ok(!isErrorPage('Record BLD26-001 Applicant: Dana'));
+});
+test('Phone book: a contractor phone from one city fills the same company in another, however it is spelled', () => {
+  const lead = (id, company, phone = null) => ({ id, contacts: [{ role: 'contractor', name: null, company, phone, email: null }] });
+  const book = learnPhones([lead('m1', 'COREY BARTON HOMES INC', '(208) 555-0111'), lead('m2', 'TOLL BROS INC', '(208) 555-0112'), lead('m3', 'KREIZENBECK LLC DBA KREIZENBECK CONSTRUCTORS', '(208) 555-0113'), lead('m4', 'TO BE DETERMINED', '(208) 555-0114'), lead('m5', 'KB HOME IDAHO', '(208) 555-0115')]);
+  const out = fillPhones([lead('a', 'CBH Homes'), lead('b', 'Toll Brothers, Inc.'), lead('c', 'Kreizenbeck Constructors'), lead('d', 'To Be Determined'), lead('e', 'KB Home'), lead('f', 'Someone Else LLC')], book).map(l => l.contacts[0].phone);
+  assert.deepEqual(out, ['(208) 555-0111', '(208) 555-0112', '(208) 555-0113', null, '(208) 555-0115', null]);
 });

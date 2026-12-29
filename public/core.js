@@ -106,15 +106,30 @@ export function groupJobs(leads, crm = {}) {
   return out;
 }
 
-export const companyKey = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\b(llc|inc|co|corp|company|ltd|the)\b/g, '').replace(/\s+/g, ' ').trim();
+// The same company is spelled differently from city to city, so names are boiled down before they are compared.
+const ALIAS = { cbh: 'corey barton homes', 'cbh homes': 'corey barton homes' };
+export const companyKey = s => {
+  const k = String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\b(llc|inc|co|corp|company|ltd|the|and)\b/g, '').replace(/\b(bros|brother)\b/g, 'brothers').replace(/\bconst(r|ru|ruc|ruct|ructi|ructio)?\b/g, 'construction').replace(/\s+/g, ' ').trim().replace(/( of)? (idaho|id)$/, '');
+  return ALIAS[k] || k;
+};
+/** Every name a company goes by: "Smith LLC DBA Smith Homes" is two. */
+export const companyKeys = s => [...new Set([s, ...String(s || '').split(/\bd\.?\/?b\.?\/?a\b\.?/i)].map(companyKey))].filter(k => k.length > 5 && !/^(to be determined|property owner|home ?owner|owner builder|unknown)/.test(k));
+/** Adds the phones on these leads to a phone book: { company key: { phone: times seen } }. */
+export function learnPhones(leads, book = {}) {
+  for (const l of leads) for (const c of l.contacts) if (c.phone && !c.borrowed && !c.looked) for (const k of companyKeys(c.company)) { const m = book[k] ??= {}; m[c.phone] = (m[c.phone] || 0) + 1; }
+  return book;
+}
 
 /** The same company often lists a phone on one permit and not on another. Carry it over, and say so. */
-export function fillPhones(leads) {
-  const key = companyKey, book = new Map(), full = new Map();
-  for (const l of leads) for (const c of l.contacts) { const k = key(c.company); if (c.phone && k.length > 5) { full.set(k, c.company); const m = book.get(k) || new Map(); m.set(c.phone, (m.get(c.phone) || 0) + 1); book.set(k, m); } }
+export function fillPhones(leads, saved = {}) {
+  const book = learnPhones(leads, structuredClone(saved)), full = new Map(), names = Object.keys(book);
+  for (const l of leads) for (const c of l.contacts) if (c.phone) for (const k of companyKeys(c.company)) full.set(k, c.company);
   // Printed reports cut long names short ("TH CONSTRUCTIO"), so a long enough start may match one full name.
-  const cut = new Map(), find = k => { if (book.has(k)) return book.get(k); if (k.length < 12) return; if (!cut.has(k)) { const h = [...book.keys()].filter(b => b.startsWith(k)); cut.set(k, h.length === 1 ? h[0] : undefined); } return book.get(cut.get(k)); };
-  for (const l of leads) for (const c of l.contacts) { const m = !c.phone && find(key(c.company)); if (m) { c.phone = [...m].sort((a, b) => b[1] - a[1])[0][0]; c.borrowed = true; const whole = full.get(cut.get(key(c.company))); if (whole) c.company = whole; } }
+  const cut = new Map(), find = k => { if (Object.hasOwn(book, k)) return k; if (k.length < 12) return; if (!cut.has(k)) { const h = names.filter(b => b.startsWith(k)); cut.set(k, h.length === 1 ? h[0] : undefined); } return cut.get(k); };
+  for (const l of leads) for (const c of l.contacts) {
+    if (c.phone || !c.company) continue; const own = companyKeys(c.company), k = own.map(find).find(Boolean); if (!k) continue;
+    c.phone = Object.entries(book[k]).sort((a, b) => b[1] - a[1])[0][0]; c.borrowed = true; const whole = full.get(k); if (whole && (!own.includes(k) || whole.toLowerCase().startsWith(c.company.toLowerCase()))) c.company = whole;
+  }
   return leads;
 }
 

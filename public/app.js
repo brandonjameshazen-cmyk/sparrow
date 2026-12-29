@@ -98,7 +98,7 @@ function card(l) {
   const c = bestContact(l), x = crm(l.id), p = c?.phone ? c : contactsOf(l).find(k => k.phone), e = c?.email ? c : contactsOf(l).find(k => k.email), k = p || e || c, id = esc(l.id), quiet = noPhones(l), read = l.detail === 'done';
   const act = x.dnc ? '<span class="chip due">Do not contact</span>' : !p && !e ? `<button class="btn" data-sync="${id}">${I.sync}${quiet || read ? 'Open' : 'Sync'}</button>`
     : (p ? `<a class="btn main" href="${tel(p)}" data-reach="call" data-id="${id}">${I.call}Call</a>` : '') + (e ? `<a class="btn ${p ? '' : 'main'}" href="${esc(mailto(l, e))}" data-reach="email" data-id="${id}">${I.mail}Email</a>` : '');
-  const who = k && (k.name || k.company), note = p || e ? '' : isDown(l) ? 'City site is down right now' : openedId === l.id && !read ? 'Waiting for the permit page' : quiet ? 'The county lists no phone numbers' : read ? 'No phone on the permit' : who ? 'No phone or email' : '';
+  const who = k && (k.name || k.company), note = p || e ? '' : isDown(l) ? 'City site is down right now' : openedId === l.id && !read ? 'Waiting for the permit page' : quiet ? 'No phone listed by this office' : read ? 'No phone on the permit' : who ? 'No phone or email' : '';
   return `<article class="card lead${kept.has(l.id) && (p || e) ? ' synced' : ''}"><div class="l-job"><button class="open" data-open="${id}">${esc(titleOf(l))}</button><div class="row">${l.fresh ? '<span class="chip new">New</span>' : ''}${timeChip(l)}<span class="sm mid">${esc(l.tags.slice(0, 2).map(t => WORK[t][0]).join(', '))}</span></div></div>
   <div class="l-where"><span>${esc(l.address || 'Address not listed')}</span><span class="sm mid">${esc(l.city || '')}${l.city ? ', ' : ''}${l.approx ? 'about ' : ''}${Math.max(1, Math.round(l.dist))} mi</span></div>
   <div class="l-val"><b>${l.value ? money(l.value) : '<span class="mid none">Not listed</span>'}</b><span class="sm mid">${dateLine(l)}</span></div>
@@ -152,9 +152,9 @@ function leadsView() {
 }
 // ---------- syncing contacts ----------
 // Sync opens the government's page for a permit. A small browser helper reads it there, and the row here fills in by itself.
-const reach = l => contactsOf(l).some(c => c.phone || c.email), phoneSized = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent), noPhones = l => !!S.sources.find(x => x.id === l.source)?.noPhones;
+const reach = l => contactsOf(l).some(c => c.phone || c.email), phoneSized = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent), noPhones = l => { const s = S.sources.find(x => x.id === l.source); return !!s && (s.noPhones || (s.tally?.read >= 6 && !s.tally.found)); };
 let needIds = [], bareIds = [], wantSync = null, openedId = null; const kept = new Set(); // synced rows stay where they were, so the next one is right below
-const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 3;
+const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 4;
 async function startSync(want) {
   if (preview) return toast('This preview is a snapshot. Sync works on your live site.');
   if (!helperOn()) { wantSync = want; return helperModal(); }
@@ -172,7 +172,9 @@ function cityButtons() {
   const n = new Map(); for (const id of bareIds) { const s = lead(id)?.source; n.set(s, (n.get(s) || 0) + 1); }
   const b = [...n].map(([id, c]) => [S.sources.find(s => s.id === id), c]).filter(([s]) => s?.search).sort((a, z) => z[1] - a[1]).map(([s, c]) => `<button class="btn" data-syncsrc="${esc(s.id)}">${I.sync}${esc(s.city || s.name.replace(/, ID$/, ''))} <span class="mid">${c.toLocaleString('en-US')}</span></button>`);
   const d = (S.down || []).filter(d => S.all.some(l => d.ids.includes(l.source))).map(d => `<span class="sm mid">${esc(d.name)}'s site is down right now</span>`);
-  return b.length + d.length ? `<div class="row citysync"><b>Sync a city</b>${b.join('')}${d.join('')}</div>` : '';
+  const r = S.sources.filter(s => s.pdf && S.coverage.some(c => c.report === s.report)).map(s => `<button class="btn" data-city="${esc(s.city)}">${I.sync}${esc(s.city)} reports</button>`);
+  const reports = r.length ? `<div class="row citysync"><b>Get new permits</b>${r.join('')}</div>` : '';
+  return reports + (b.length + d.length ? `<div class="row citysync"><b>Sync a city</b>${b.join('')}${d.join('')}</div>` : '');
 }
 const isDown = l => (S.down || []).some(d => d.ids.includes(l.source));
 // While a city is down, keep checking, and say when it is back.
@@ -183,7 +185,7 @@ setInterval(async () => {
 function helperModal() {
   if (phoneSized()) { modal.innerHTML = '<div class="mb"><h2>Sync from a computer</h2><p>Sync needs a small helper that only works in Chrome or Edge on a computer. What you sync there shows up here on your phone too.</p><button class="btn main" data-do="cancel">OK</button></div>'; return modal.showModal(); }
   const old = !!(document.documentElement.dataset.sync || document.documentElement.dataset.helper);
-  modal.innerHTML = `<div class="mb"><h2>${old ? 'Update the Sync helper' : 'Set up Sync, one time'}</h2><p>${old ? 'The new one goes through a whole city: one press opens the next permit, and Sparrow fills in by itself.' : 'City sites only open for people, so you open each permit and this small helper reads it for you. It works in Chrome and Edge on a computer.'}</p>
+  modal.innerHTML = `<div class="mb"><h2>${old ? 'Update the Sync helper' : 'Set up Sync, one time'}</h2><p>${old ? 'The new one also reads the permit reports on the Meridian, Nampa and Caldwell sites.' : 'City sites only open for people, so you open each permit and this small helper reads it for you. It works in Chrome and Edge on a computer.'}</p>
   <ol class="steps"><li><a class="btn main" href="/api/sync.zip" download="sparrow-sync.zip">Download the helper</a><p>Unzip it. Keep the folder somewhere it can stay.</p></li>
   <li><p>Open a new tab and go to this address:</p><div class="row"><code>chrome://extensions</code><button class="btn" data-do="copyext">Copy</button></div><p>${old ? 'Press <b>Remove</b> on the old Sparrow Sync.' : 'Turn on <b>Developer mode</b> at the top right.'}</p></li>
   <li><p>Press <b>Load unpacked</b> and pick the new <b>sparrow-sync</b> folder.</p></li></ol><p class="say" id="helperstate" role="status">Waiting for the helper. This page notices by itself.</p><button class="btn" data-do="cancel">Close</button></div>`;
@@ -352,12 +354,12 @@ function setupView() {
   <form id="addsrc" class="stack"><label class="f">Add a permit office by web address<input name="url" type="url" required placeholder="https://permits.yourcity.gov/CitizenAccess/"></label><p class="sm mid">Works with Accela, Socrata and ArcGIS sites that allow software.</p><button class="btn">Add office</button></form></section></div></div>`;
 }
 function reportModal(key) {
-  const src = S.sources.find(x => x.report === key), c = S.coverage.find(x => x.report === key), on = helperOn(), find = src.find && `https://www.google.com/search?q=${encodeURIComponent(src.find)}&tbs=qdr:m${src.pdf ? '3' : ''}`;
+  const src = S.sources.find(x => x.report === key), c = S.coverage.find(x => x.report === key), on = helperOn();
   reportCity = src.city;
   modal.innerHTML = `<div class="mb"><h2>Add ${esc(src.city)} permits</h2><p>${esc(src.city)}'s site only opens for people, so you open it and Sparrow reads what you see.</p>
   ${src.newest ? `<p class="sm mid">You have permits up to ${shortDay(src.newest)}.</p>` : ''}
-  <section class="stack"><h3>From the city's site</h3><p>${src.pdf ? 'Click the newest report there. Sparrow adds its permits as soon as it opens.' : 'Search the last few weeks there. Sparrow adds each list of permits as it shows.'}</p>
-  <div class="row"><button class="btn main" data-city="${esc(src.city)}">Open ${esc(src.city)}'s permits</button>${find ? `<a class="btn" href="${esc(find)}" target="_blank" rel="noopener">${I.find}Find reports</a>` : ''}</div>
+  <section class="stack"><h3>From the city's site</h3><p>${src.pdf ? src.open ? 'Open the page where the city lists its permit reports, then press Add them all. Sparrow remembers that page for next time.' : 'A button on the reports page adds the newest one, then the next.' : 'Search the last few weeks there. Sparrow adds each list of permits as it shows.'}</p>
+  <div class="row"><button class="btn main" data-city="${esc(src.city)}">Open ${esc(src.city)}'s permits</button></div>
   ${on ? '' : `<p class="sm mid">This way needs the Sync helper. <button class="link" data-do="helper">Set it up</button></p>`}</section>
   <section class="stack"><h3>From a file</h3><label class="f">Add PDFs you saved<input type="file" id="pdf" accept="application/pdf,.pdf" multiple></label>
   ${src.byLink ? `<form id="replink" class="stack"><label class="f">Or paste the PDF's web address<input name="url" type="url" required placeholder="https://meridiancity.org/media/…pdf"></label><button class="btn">Read this link</button></form>` : ''}</section>

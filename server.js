@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { extname, join, normalize as norm, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, fillPhones, companyKey } from './public/core.js';
+import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, miles, fillPhones, companyKey, companyKeys, learnPhones } from './public/core.js';
 import { openDb } from './lib/db.js';
 import { makeScanner, EVERY } from './lib/scan.js';
 import { searchPlaces, nearestPlace, coverage, locate } from './lib/places.js';
@@ -14,7 +14,7 @@ import { parseDetail } from './lib/accela.js';
 import { readReport } from './lib/reports.js';
 import { get } from './lib/net.js';
 import { downHosts, hostOf, isDown, isErrorPage, isFailedPage, recheck, sawDown } from './lib/up.js';
-import { applyBook, govPage, leadForPage, linksOnPage, pageKey, readList, readPermit } from './lib/sync.js';
+import { applyBook, govPage, leadForPage, linksOnPage, pageKey, readList, readPermit, reportMonth } from './lib/sync.js';
 import { zip } from './lib/zip.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url)), PUB = join(ROOT, 'public');
@@ -32,6 +32,7 @@ const DEFAULTS = { place: { name: 'Boise, ID', lat: 43.615, lng: -116.202 }, rad
 const settings = () => { const { every, ...s } = { ...DEFAULTS, ...db.get('settings', {}) }; s.place ||= DEFAULTS.place; s.radius = nearest(s.radius); return s; };
 const scanner = makeScanner(db, settings);
 for (const b of builtins()) { const was = db.sources().find(s => s.id === b.id); if (was || b.kind === 'report') db.putSource({ ...was, ...b }); } // keeps what was learned, refreshes the rest
+{ const b = db.get('book'); if (b) db.set('book', Object.fromEntries(Object.entries(b).map(([k, v]) => [companyKey(k), v]))); }
 let secret = db.get('secret'); if (!secret) db.set('secret', secret = randomBytes(32).toString('hex'));
 const token = () => createHmac('sha256', secret).update(createHash('sha256').update(PASSWORD).digest()).digest('hex');
 const same = (a, b) => { const h = x => createHash('sha256').update(String(x)).digest(); return timingSafeEqual(h(a), h(b)); };
@@ -43,11 +44,25 @@ const str = (v, n = 200) => String(v ?? '').trim().slice(0, n);
 const day = v => { if (v == null || v === '') return null; if (!/^\d{4}-\d\d-\d\d$/.test(v) || !Number.isFinite(Date.parse(v))) throw bad('That date is not valid'); return v; };
 const needLead = id => db.lead(id) || (() => { throw bad('That permit is no longer here', 404); })();
 
+const recent = () => new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10), learn = leads => db.set('phones', learnPhones(leads, db.get('phones', {})));
 function keepLeads(id, leads) {
-  let added = 0; const days = leads.map(l => l.issued || l.applied).sort(), src = db.sources().find(s => s.id === id);
-  db.tx(() => { for (const l of leads) if (db.saveLead(l) === 'new') added++; });
+  let added = 0; const days = leads.map(l => l.issued || l.applied).sort(), src = db.sources().find(s => s.id === id), since = recent();
+  // Older reports are still worth reading: the phone numbers in them carry over to the same companies' new permits.
+  db.tx(() => { learn(leads); for (const l of leads) if ((l.issued || l.applied) >= since && db.saveLead(l) === 'new') added++; });
   db.putSource({ ...src, newest: [src.newest, days.at(-1)].filter(Boolean).sort().at(-1), lastAt: Date.now() });
   return { city: src.city, count: leads.length, added, from: days[0], to: days.at(-1) };
+}
+const fileKey = u => { try { return decodeURIComponent(new URL(u).pathname).toLowerCase(); } catch { return ''; } };
+const gotFile = u => { const k = fileKey(u); if (k) db.set('files', { ...db.get('files', {}), [k]: Date.now() }); };
+/** Reads the reports a city leaves open for download. Each one is only ever read once. */
+async function loadReports(src, urls, max = 40) {
+  const out = { city: src.city, files: 0, count: 0, added: 0, failed: 0 }, have = db.get('files', {});
+  for (const u of urls.filter(u => !have[fileKey(u)]).slice(0, max)) {
+    let bytes; try { ({ bytes } = await get(u, { raw: true, max: 15e6, gap: 800, tries: 1 })); } catch { out.failed++; continue; }
+    try { const r = await importReport(bytes, { name: u, city: src.city }); out.files++; out.count += r.count; out.added += r.added; } catch { out.failed++; } // a file that is not a permit list
+    gotFile(u);
+  }
+  return out;
 }
 async function importReport(bytes, hint) { const r = await readReport(bytes, db.sources(), hint); return keepLeads(r.src.id, r.leads); }
 
@@ -58,17 +73,21 @@ const downNow = () => { const h = downHosts(); return h.map(host => { const at =
 const downName = url => downNow().find(d => d.host === hostOf(url))?.name;
 /** The leads from a list that still need their contact, split by whether the permit's own page is known. */
 function waiting(ids, skip = []) {
-  const all = db.sources(), no = new Set(skip), crm = db.crm(), exact = [], rest = [];
+  const all = db.sources(), no = new Set(skip), crm = db.crm(), phones = db.get('phones', {}), exact = [], rest = [], groups = new Map();
   for (const id of (Array.isArray(ids) ? ids : []).slice(0, 3000)) {
-    const l = no.has(id) ? null : db.lead(str(id)); if (!l || l.detail === 'done' || crm[l.id]?.dnc || l.contacts.some(c => c.phone || c.email)) continue;
-    const g = govPage(l, all); if (g && !g.noPhones) (g.exact ? exact : rest).push({ l, g });
+    const l = db.lead(str(id)); if (!l || l.detail === 'done' || crm[l.id]?.dnc || l.contacts.some(c => c.phone || c.email)) continue;
+    const g = govPage(l, all); if (!g || g.noPhones) continue;
+    // One number fills in every permit of the same company, so each company is opened once, busiest first.
+    const ks = l.contacts.flatMap(c => companyKeys(c.company)); if (ks.some(k => Object.hasOwn(phones, k))) continue;
+    const k = ks[0] || l.id, x = groups.get(k) || { n: 0 }; groups.set(k, x); x.n++; if (no.has(l.id)) x.tried = true; else if (!x.l || (g.exact && !x.g.exact)) Object.assign(x, { l, g });
   }
+  for (const x of [...groups.values()].filter(x => x.l && !x.tried).sort((a, b) => b.n - a.n)) (x.g.exact ? exact : rest).push(x);
   return { exact, rest };
 }
 const sync = {
   // A click on Sync: where the helper should go, and what to type into the city's search box when the permit's own page is not known yet.
   'POST /api/sync/open': async b => {
-    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); return await isDown(s.site) ? { down: s.city } : { url: s.site, city: s.city }; }
+    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); const site = db.get('pages', {})[s.id] || s.site; return await isDown(site) ? { down: s.city } : { url: site, city: s.city }; }
     const l = needLead(b.leadId), g = govPage(l, db.sources()); if (!g) throw bad('No government page is known for this one');
     if (await isDown(g.url)) return { down: downName(g.url) };
     return { ...g, leadId: l.id, no: l.no, address: l.address };
@@ -79,6 +98,15 @@ const sync = {
     if (await isDown(x.g.url, true)) return { down: downName(x.g.url) };
     if (!exact.length && b.start) return { url: x.g.search, batch: true, left: rest.length };
     return { ...x.g, leadId: x.l.id, no: x.l.no, address: x.l.address, left: exact.length + rest.length };
+  },
+  // A city page with links to its permit reports. Says which are new, remembers the page, and reads the ones left open for download.
+  'POST /api/sync/reports': async b => {
+    const src = cityFor(hostOf(str(b.page, 2000)), b.city && str(b.city)), list = (Array.isArray(b.files) ? b.files : []).slice(0, 400).map(f => ({ url: str(f?.url, 1000), name: str(f?.name) })).filter(f => /^https:/.test(f.url) && src?.hosts?.some(h => hostOf(f.url) === h || hostOf(f.url).endsWith('.' + h)));
+    if (!src?.pdf || !list.length) return { fresh: [] };
+    if (list.length > 2) db.set('pages', { ...db.get('pages', {}), [src.id]: str(b.page, 2000).split('#')[0] });
+    const have = db.get('files', {}), when = f => { const t = `${f.name} ${f.url}`, d = [...t.matchAll(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d\d)/g)].at(-1); return d ? `${d[3]}-${d[1].padStart(2, '0')}-${d[2].padStart(2, '0')}` : reportMonth(t) || ''; }, fresh = list.filter(f => !have[fileKey(f.url)]).map((f, i) => ({ ...f, i, at: when(f) })).sort((a, z) => z.at.localeCompare(a.at) || a.i - z.i).slice(0, src.open ? 60 : 12);
+    if (!b.load || !src.open) return { city: src.city, open: !!src.open, fresh: fresh.map(f => ({ url: f.url, name: f.name })) };
+    const r = await loadReports(src, fresh.map(f => f.url), 8), have2 = db.get('files', {}); return { ...r, left: fresh.filter(f => !have2[fileKey(f.url)]).length, list: r };
   },
   'POST /api/sync/recheck': async () => { await recheck(); return { down: downNow() }; },
   // The page now on the person's screen. Anything that does not match a permit here is ignored.
@@ -98,8 +126,12 @@ async function capture(b) {
     const l = leadForPage(since, { url, text, hint: b.leadId }); if (!l) return out;
     const d = readPermit(text), people = d.contacts.filter(c => c.phone || c.email || c.name || c.company); if (!people.length) return { ...out, match: true };
     const same = (a, c) => companyKey(a.company || a.name) === companyKey(c.company || c.name);
+    // A page that names only a person still gives the number for the one company on that permit.
+    const firms = [...new Set(l.contacts.map(c => c.company).filter(Boolean))], known = people.some(c => c.company);
+    learn([{ contacts: known || firms.length !== 1 ? people : people.filter(c => c.role !== 'owner').map(c => ({ ...c, company: firms[0] })) }]);
+    const found = people.some(c => c.phone || c.email), at = all.find(s => s.id === l.source), tally = { read: (at?.tally?.read || 0) + 1, found: (at?.tally?.found || 0) + found }; if (at) db.putSource({ ...at, tally });
     scanner.apply(l.id, { ...d, contacts: [...people, ...l.contacts.filter(c => !people.some(a => same(a, c)))].slice(0, 8) });
-    return { ...out, match: true, saved: true, leadId: l.id, reach: people.some(c => c.phone || c.email) };
+    return { ...out, match: true, saved: true, leadId: l.id, reach: found, ...(tally.read >= 6 && !tally.found && { quiet: at.city || at.name }) };
 }
 /** The browser helper, made for this exact address so there is nothing to set up. */
 function helper(req) {
@@ -113,7 +145,7 @@ function helper(req) {
 
 const api = {
   'GET /api/state': (_, u, crm = db.crm(), s = settings(), sources = db.sources()) => ({
-    settings: s, coverage: coverage(s.place, s.radius, sources), nextScan: (db.get('lastScan')?.at || Date.now()) + EVERY, leads: fillPhones(groupJobs(applyBook(db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10)), db.get('book', {})).filter(l => l.stage !== 'closed' || crm[l.id]), crm).slice(0, 8000)), crm, activities: db.activities(),
+    settings: s, coverage: coverage(s.place, s.radius, sources), nextScan: (db.get('lastScan')?.at || Date.now()) + EVERY, leads: fillPhones(groupJobs(applyBook(db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10)), db.get('book', {})).filter(l => l.stage !== 'closed' || crm[l.id]), crm).slice(0, 8000), db.get('phones', {})), crm, activities: db.activities(),
     sources, down: downNow(), scan: scanner.status, lastScan: db.get('lastScan'), seenAt: db.get('seenAt', 0), demo: process.env.SPARROW_DEMO === '1', locked: !!PASSWORD,
   }),
   'GET /api/status': () => ({ scan: scanner.status, lastScan: db.get('lastScan') }),
@@ -202,7 +234,7 @@ export const server = http.createServer(async (req, res) => {
         if (req.headers['content-type'] !== 'application/pdf') throw bad('Choose a PDF file', 415);
         const parts = []; let n = 0;
         for await (const c of req) { n += c.length; if (n > 15e6) throw bad('That file is over 15 MB', 413); parts.push(c); }
-        return json(req, res, 200, await importReport(Buffer.concat(parts), { name: str(u.searchParams.get('name')), city: u.searchParams.get('city') || cityFor(str(u.searchParams.get('host')))?.city }));
+        const r = await importReport(Buffer.concat(parts), { name: str(u.searchParams.get('name')), city: u.searchParams.get('city') || cityFor(str(u.searchParams.get('host')))?.city }); gotFile(str(u.searchParams.get('url'), 1000)); return json(req, res, 200, r);
       }
       if (u.pathname === '/api/sync.zip' && req.method === 'GET') return send(req, res, 200, helper(req), { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="sparrow-sync.zip"', 'cache-control': 'no-store' });
       const big = sync[`${req.method} ${u.pathname}`]; if (big) return json(req, res, 200, await big(await body(req, 3e6), u));
@@ -221,4 +253,9 @@ export const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(PORT, HOST, () => console.log(`Sparrow is running at http://localhost:${server.address().port}`));
-if (process.env.SPARROW_DEMO !== '1') setInterval(scanner.tick, 60000).unref();
+if (process.env.SPARROW_DEMO !== '1') {
+  setInterval(scanner.tick, 60000).unref();
+  // Reports already known to be open for download. Their contractor phone numbers fill in leads in every city.
+  const known = async () => { const s = settings(); for (const x of db.sources()) if (x.open && !x.off && x.reports && miles(s.place.lat, s.place.lng, x.lat, x.lng) <= s.radius) { const r = await loadReports(x, x.reports).catch(() => null); if (r?.files) console.log(`${x.city}: ${r.files} reports read, ${r.added} new permits`); } };
+  setTimeout(known, 3000).unref(); setInterval(known, 6 * 3600e3).unref();
+}
