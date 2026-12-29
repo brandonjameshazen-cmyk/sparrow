@@ -71,11 +71,21 @@ export function stageOf({ status = '', applied, issued }) {
 
 export const daysSince = (iso, now = Date.now()) => iso ? Math.floor((now - Date.parse(iso)) / DAY) : null;
 
+/** The day a permit was approved (permit offices say "issued"), or null when it is not approved or the office does not say. */
+/** Days between the last look that said waiting and the first that said approved. */
+export const approvalGap = l => l.issued || !l.approvedSeen ? 0 : Math.round((Date.parse(l.approvedSeen) - Date.parse(l.approvedAfter || l.approvedSeen)) / DAY);
+export const approvedOn = l => l.stage !== 'awarded' ? null : l.issued || (approvalGap(l) > 7 ? l.approvedAfter : l.approvedSeen) || (l.moved ? new Date(l.moved).toISOString().slice(0, 10) : null);
+/** Approved first, freshest approvals on top, best jobs first within each. Then everything still waiting. */
+export function byApproval(a, b, now = Date.now()) {
+  const g = l => { if (l.stage !== 'awarded') return 9; const d = daysSince(approvedOn(l) || l.applied, now); return d == null ? 5 : d <= 7 ? 0 : d <= 14 ? 1 : d <= 30 ? 2 : d <= 60 ? 3 : 6; };
+  return g(a) - g(b) || b.score - a.score;
+}
+
 // Where the job is in its buying window.
 export function timing(lead, now = Date.now()) {
   if (lead.stage === 'closed') return { key: 'late', label: 'Finished', pts: 0 };
   if (lead.stage === 'awarded') {
-    const d = daysSince(lead.issued || lead.applied, now) ?? 99;
+    const d = daysSince(approvedOn(lead) || lead.applied, now) ?? 99;
     if (d <= 14) return { key: 'start', label: 'Starting now', pts: 40 };
     if (d <= 45) return { key: 'start', label: 'Just underway', pts: 28 };
     return { key: 'late', label: 'Well underway', pts: 10 };
@@ -97,6 +107,7 @@ export function groupJobs(leads, crm = {}) {
     const top = (no && byNo.get(no)) || (job && byJob.get(job));
     if (top && !crm[l.id]) {
       for (const c of contactsOf(l)) if (top.contacts.length < 8 && !top.contacts.some(x => flat(x.name || x.company) === flat(c.name || c.company) || (c.phone && x.phone === c.phone))) top.contacts.push(c);
+      if (l.stage === 'awarded' && top.stage === 'upcoming') Object.assign(top, { stage: 'awarded', status: l.status, issued: l.issued, approvedSeen: l.approvedSeen, approvedAfter: l.approvedAfter, moved: l.moved || top.moved });
       top.value ??= l.value; if (l.no !== top.no) (top.related ||= []).push([l.no, l.type].filter(Boolean).join(', '));
       continue;
     }
@@ -151,8 +162,8 @@ export function scoreLead(lead, service = 'other', now = Date.now()) {
   const c = contactsOf(lead);
   const reach = c.some(x => x.phone) ? 15 : c.some(x => x.email) ? 12 : c.length ? 6 : 0;
   why.push(lead.stage === 'awarded'
-    ? `${t.label}: permit issued ${ago(lead.issued || lead.applied, now)}`
-    : `${t.label}: filed ${ago(lead.applied, now)}, not issued yet`);
+    ? approvedOn(lead) ? `${t.label}: approved ${ago(approvedOn(lead), now)}` : `${t.label}: approved`
+    : `${t.label}: filed ${ago(lead.applied, now)}, not approved yet`);
   if (service !== 'other' && best?.[0] >= 14) why.push(`${WORK[best[1]][0]} work usually needs ${SERVICES[service][0].toLowerCase()}`);
   if (v >= 50000) why.push(`${money(v)} listed job value`);
   why.push(reach === 15 ? 'Phone number on file' : reach === 12 ? 'Email on file' : reach ? 'Name on file, no phone listed' : 'No contact listed yet');

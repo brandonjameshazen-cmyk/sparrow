@@ -48,7 +48,7 @@ Sparrow does not get around sites that block software.
 
 Meridian and Nampa post issued permits as PDFs, but their websites do not let software browse for them. So the daily scan cannot fetch them.
 In Settings, press Add report, find the newest PDF, and add it. A Meridian PDF can also be added by its link.
-Permits already loaded are not duplicated. These permits are already issued, so they show under Awarded.
+Permits already loaded are not duplicated. These permits are already issued, so they show under Approved.
 Nampa reports have no phone numbers. If the same company listed a phone on another permit, Sparrow carries it over and says so.
 
 ## How scanning works
@@ -58,7 +58,7 @@ Nampa reports have no phone numbers. If the same company listed a phone on anoth
 3. Opens up to 40 of the best Accela permits per scan to get names, phones and emails. Others are opened when you click them.
 
 There are no AI or paid data calls, so scanning uses no Claude credits. Offices Sparrow can't find by itself can be added in Setup by web address.
-"Awarded" means the permit was issued. "Upcoming" means filed and still in review.
+"Approved" means the permit was issued. "Waiting" means filed and still in review. Every daily scan checks both. Boise filings from the last 21 days are read every day, and older ones, back to 150 days, about every three days. Boise does not list approval dates, so there the day Sparrow noticed is used.
 
 ## Limits
 

@@ -1,4 +1,4 @@
-import { WORK, SERVICES, OUTCOMES, PIPELINE, scoreLead, contactsOf, bestContact, titleOf, money, ago, miles, DAY } from './core.js';
+import { WORK, SERVICES, OUTCOMES, PIPELINE, scoreLead, contactsOf, bestContact, approvedOn, approvalGap, byApproval, titleOf, money, ago, miles, daysSince, DAY } from './core.js';
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -15,11 +15,13 @@ async function api(method, path, body) {
 }
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('sparrow.' + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('sparrow.' + k, JSON.stringify(v)); } catch { /* private window */ } } };
 
-const F0 = { q: '', stage: 'all', work: [], prop: '', min: 0, days: 0, has: '', city: '', done: 'new', fresh: false, sort: 'score' };
-let S, filters = { ...F0, ...store.get('filters', {}) }, layout = 'list', shown = 25, shownBare = 12, outTab = 'all', outView = 'table', openId = null, poll;
+const F0 = { q: '', stage: 'all', work: [], prop: '', min: 0, days: 0, has: '', city: '', done: 'new', fresh: false, sort: 'approved' };
+let S, filters = { ...F0, ...store.get('filters', {}) }, layout = 'list', shown = 12, shownWait = 12, shownBare = 12, outTab = 'all', outView = 'table', openId = null, poll;
+if (!store.get('approvedFirst', false)) { filters.sort = 'approved'; store.set('approvedFirst', true); } // approved jobs lead the list; any other order can still be picked
 
 const icon = p => `<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
 const I = {
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   leads: icon('<path d="M4 21V8l8-5 8 5v13M4 21h16M10 21v-6h4v6"/>'), out: icon('<path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5Z"/>'), fu: icon('<path d="M4 6h16v15H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4"/>'),
   set: icon('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'), call: icon('<path d="M5 4h4l2 5-3 2a12 12 0 0 0 5 5l2-3 5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2Z"/>'),
   mail: icon('<path d="M3 6h18v13H3zM3 7l9 7 9-7"/>'), scan: icon('<path d="M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5"/>'), pin: icon('<path d="M12 21s7-6 7-11a7 7 0 1 0-14 0c0 5 7 11 7 11Z"/><circle cx="12" cy="10" r="2.4"/>'),
@@ -39,7 +41,7 @@ function hydrate(st) {
 const lead = id => S.all.find(l => l.id === id), crm = id => S.crm[id] || { status: 'new' };
 const today = (add = 0) => { const d = new Date(); d.setDate(d.getDate() + add); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const niceDay = s => { const [y, m, d] = s.split('-'), t = new Date(y, m - 1, d); return s === today() ? 'Today' : s === today(1) ? 'Tomorrow' : t.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }); };
-const touched = c => c.status !== 'new' || c.lastContact, dueCount = () => S.all.filter(l => { const c = crm(l.id); return c.followUp && c.followUp <= today() && !c.dnc; }).length;
+const touched = c => c.status !== 'new' || c.lastContact, justOk = l => { const c = crm(l.id); return touched(c) && !c.dnc && !['won', 'lost'].includes(c.status) && l.stage === 'awarded' && (l.moved || 0) > (c.lastContact || 0); }, dueCount = () => S.all.filter(l => { const c = crm(l.id); return justOk(l) || c.followUp && c.followUp <= today() && !c.dnc; }).length;
 async function reload() { hydrate(await api('GET', 'state')); nav(); }
 
 function match(l, f, skipStage) {
@@ -54,7 +56,7 @@ function match(l, f, skipStage) {
   if (f.prop && l.property !== f.prop) return false;
   if (f.min && !(l.value >= f.min)) return false;
   if (f.city && l.city !== f.city) return false;
-  if (f.days && Date.now() - Date.parse(l.stage === 'awarded' ? l.issued || l.applied : l.applied || l.issued) > f.days * DAY) return false;
+  if (f.days && Date.now() - Date.parse(l.stage === 'awarded' ? seenDay(l) : l.applied || l.issued) > f.days * DAY) return false;
   if (f.has && !contactsOf(l).some(x => f.has === 'any' ? x.phone || x.email : x[f.has])) return false;
   if (f.q) {
     const t = [l.desc, l.type, l.address, l.city, l.zip, l.no, l.use, ...l.tags.map(k => WORK[k][0]), ...l.contacts.flatMap(x => [x.name, x.company])].join(' ').toLowerCase();
@@ -63,7 +65,8 @@ function match(l, f, skipStage) {
   }
   return true;
 }
-const SORT = { score: (a, b) => b.score - a.score, new: (a, b) => (b.issued || b.applied || '').localeCompare(a.issued || a.applied || ''), value: (a, b) => (b.value || 0) - (a.value || 0), near: (a, b) => a.dist - b.dist };
+const seenDay = l => approvedOn(l) || l.issued || l.applied || '';
+const SORT = { approved: byApproval, score: (a, b) => b.score - a.score, new: (a, b) => seenDay(b).localeCompare(seenDay(a)), value: (a, b) => (b.value || 0) - (a.value || 0), near: (a, b) => a.dist - b.dist };
 
 // ---------- words to say ----------
 function fill(t, l, c) {
@@ -90,8 +93,13 @@ let tt; function toast(m) { const t = $('#toast'); t.textContent = m; t.classLis
 const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
 
 // ---------- leads ----------
-const timeChip = l => `<span class="chip ${l.timing.key}">${l.timing.label}</span>`;
-const dateLine = l => l.stage === 'awarded' ? `Issued ${ago(l.issued || l.applied)}` : `Filed ${ago(l.applied)}`;
+// When the city does not print the approval date, it is the day Sparrow saw the change, or a range when some days passed between looks.
+const approvedText = l => {
+  const d = approvedOn(l), gap = approvalGap(l) > 2, n = d && !gap ? null : daysSince(gap ? l.approvedAfter : l.applied);
+  return n == null ? `Approved${d ? ` ${ago(d)}` : ''}` : n > 60 ? 'Approved' : n < 1 ? 'Approved today' : `Approved in the last ${n === 1 ? 'day' : `${n} days`}`;
+};
+const timeChip = l => l.stage === 'awarded' ? `<span class="chip ok">${I.check}${approvedText(l)}</span>` : `<span class="chip ${l.timing.key}">${l.timing.label}</span>`;
+const dateLine = l => l.applied ? `Filed ${ago(l.applied)}` : '';
 const where = l => [l.address, l.city].filter(Boolean).join(', ') || 'Address not listed';
 // One lead is one row. The row answers what, where, how much and who; everything else is a click away.
 function card(l) {
@@ -124,7 +132,7 @@ function banner() {
   const s = S.scan, l = S.lastScan;
   if (s.running) return `<div class="note" role="status"><b>Scanning</b><span class="sm">${esc(s.step)}</span><span class="prog"><i style="width:${s.total ? Math.round(s.done / s.total * 100) : 6}%"></i></span><span class="sm">${s.found} new</span></div>`;
   const n = S.all.filter(x => x.fresh && match(x, F0, true)), aw = n.filter(x => x.moved > S.seenAt).length;
-  if (n.length) return `<div class="note"><span><b>${n.length} new ${n.length === 1 ? 'lead' : 'leads'}</b>${aw ? `, ${aw} just awarded` : ''}</span><span class="grow"></span><button class="link" data-do="fresh">${filters.fresh ? 'Show all leads' : 'Show only new'}</button><button class="link" data-do="seen">Mark as seen</button></div>`;
+  if (n.length) return `<div class="note"><span><b>${n.length} new ${n.length === 1 ? 'lead' : 'leads'}</b>${aw ? `, ${aw} just approved` : ''}</span><span class="grow"></span><button class="link" data-do="fresh">${filters.fresh ? 'Show all leads' : 'Show only new'}</button><button class="link" data-do="seen">Mark as seen</button></div>`;
   const due = S.coverage.filter(c => c.how === 'report' && stale(c));
   if (due.length && view() === 'leads' && !mainCities().length) return `<div class="note"><span><b>Get ${due.map(c => esc(c.city)).join(' and ')} permits too.</b> ${due.length > 1 ? 'Add their newest reports.' : 'Add its newest report.'}</span><span class="grow"></span>${due.map(c => `<button class="link" data-report="${esc(c.report)}">Add ${esc(c.city)}</button>`).join('')}</div>`;
   if (l && l.tried && !l.ok) return '<div class="note bad"><b>The last scan could not read any permit sites.</b><a href="#setup">See why</a></div>';
@@ -146,7 +154,7 @@ function leadsView() {
   main.innerHTML = `<div class="top"><div class="bar"><h1 class="grow">Leads</h1><button class="btn areabtn" data-do="area">${I.pin}${esc(s.place.name)}, ${s.radius} mi</button><button class="btn main" data-do="scan" id="scanbtn">${I.scan}<span></span></button></div>
   <div id="banner"></div><div id="cities"></div>
   <div class="bar"><label class="search">${I.find}<input id="q" type="search" aria-label="Search permits" placeholder="Search: concrete, demolition, a street, a builder" value="${esc(filters.q)}"></label><button class="btn only-m" data-do="filters">${I.filt}Filters<span id="fcount"></span></button></div>
-  <div class="bar"><span id="stages"></span><span class="grow"></span><select id="sort" aria-label="Sort by" style="width:auto">${[['score', 'Best first'], ['new', 'Newest'], ['value', 'Highest value'], ['near', 'Closest']].map(([k, t]) => `<option value="${k}" ${k === filters.sort ? 'selected' : ''}>${t}</option>`).join('')}</select>${seg('layout', layout, [['list', 'List'], ['map', 'Map']])}</div></div>
+  <div class="bar"><span id="stages"></span><span class="grow"></span><select id="sort" aria-label="Sort by" style="width:auto">${[['approved', 'Approved first'], ['score', 'Best first'], ['new', 'Newest'], ['value', 'Highest value'], ['near', 'Closest']].map(([k, t]) => `<option value="${k}" ${k === filters.sort ? 'selected' : ''}>${t}</option>`).join('')}</select>${seg('layout', layout, [['list', 'List'], ['map', 'Map']])}</div></div>
   <div class="cols"><aside class="filters side" aria-label="Filters">${filterPanel()}</aside><div id="list"></div></div>`;
   list();
 }
@@ -212,7 +220,7 @@ function list() {
   store.set('filters', filters);
   const base = S.all.filter(l => match(l, filters, true)), n = k => base.filter(l => l.stage === k).length, f = filters;
   const rows = base.filter(l => f.stage === 'all' || l.stage === f.stage).sort(SORT[f.sort] || SORT.score);
-  $('#stages').innerHTML = seg('stage', f.stage, [['all', 'All', base.length], ['upcoming', 'Upcoming', n('upcoming')], ['awarded', 'Awarded', n('awarded')]]);
+  $('#stages').innerHTML = seg('stage', f.stage, [['all', 'All', base.length], ['awarded', 'Approved', n('awarded')], ['upcoming', 'Waiting', n('upcoming')]]);
   $('#banner').innerHTML = banner(); $('#cities').innerHTML = cityStrip();
   const on = f.work.length + ['min', 'prop', 'has', 'days', 'city'].filter(k => f[k]).length; $('#fcount').textContent = on ? ` (${on})` : '';
   const b = $('#scanbtn'); b.disabled = S.scan.running; b.title = S.lastScan ? `Last scan ${clock(S.lastScan.at)}` : ''; $('span', b).textContent = S.scan.running ? 'Scanning' : 'Scan now';
@@ -224,7 +232,10 @@ function list() {
   const ready = rows.filter(l => reach(l) && !kept.has(l.id)), bare = rows.filter(l => !reach(l) || kept.has(l.id)), left = bare.filter(l => !reach(l)).length;
   shownBare = Math.max(shownBare, Math.min(bare.length, bare.findIndex(l => l.id === bareIds[0]) + 4));
   const more = (n, all, k) => all.length > n ? `<p style="text-align:center;margin-top:20px"><button class="btn" data-do="${k}">Show more (${all.length - n} left)</button></p>` : '';
-  el.innerHTML = `${ready.length ? `${leadRows(ready.slice(0, shown))}${more(shown, ready, 'more')}` : ''}${bare.length ? `<section class="${ready.length ? 'nocontact' : ''}"><div class="bar"><div><h2>No phone or email yet (${left})</h2><p class="sm mid">Pick a city, then press Next permit on each page. Names and numbers fill in here by themselves.</p></div></div>${cityButtons()}${leadRows(bare.slice(0, shownBare))}${more(shownBare, bare, 'moreBare')}</section>` : ''}`;
+  // Approved jobs get their own section on top. Any other sort order is one plain list.
+  const split = f.sort === 'approved' && f.stage === 'all', yes = split ? ready.filter(l => l.stage === 'awarded') : [], wait = split ? ready.filter(l => l.stage !== 'awarded') : [];
+  const part = (t, say, all, n, k) => all.length ? `<section class="group-s"><div><h2>${t} (${all.length.toLocaleString('en-US')})</h2><p class="sm mid">${say}</p></div>${leadRows(all.slice(0, n))}${more(n, all, k)}</section>` : '';
+  el.innerHTML = `${split ? part('Approved', 'Cleared to start. The newest approvals are on top.', yes, shown, 'more') + part('Waiting for approval', 'Filed, and still with the city.', wait, shownWait, 'moreWait') : ready.length ? `${leadRows(ready.slice(0, shown))}${more(shown, ready, 'more')}` : ''}${bare.length ? `<section class="${ready.length ? 'nocontact' : ''}"><div class="bar"><div><h2>No phone or email yet (${left})</h2><p class="sm mid">Approved ones are first here too. Pick a city, then press Next permit on each page. Names and numbers fill in here by themselves.</p></div></div>${cityButtons()}${leadRows(bare.slice(0, shownBare))}${more(shownBare, bare, 'moreBare')}</section>` : ''}`;
 }
 // The map is drawn from street data that ships with Sparrow (Treasure Valley), with online street tiles on top where they load.
 let baseMap;
@@ -281,9 +292,9 @@ const pasteBox = (l, cs) => preview || !/^https:/.test(l.link || '') || l.detail
 function drawLead() {
   const l = lead(openId); if (!l) return drawer.close();
   const c = crm(l.id), cs = contactsOf(l), b = bestContact(l), acts = S.activities.filter(a => a.leadId === l.id);
-  const rows = [['Permit number', l.no], ['Permit type', l.type], ['Status', l.status], ['Filed', l.applied && `${l.applied} (${ago(l.applied)})`], ['Issued', l.issued ? `${l.issued} (${ago(l.issued)})` : 'Not yet'], ['Job value', l.value && '$' + Math.round(l.value).toLocaleString()], ['Size', l.sqft && `${Math.round(l.sqft).toLocaleString()} sq ft`], ['Use', l.use], ['Address', where(l) + (l.zip ? ` ${l.zip}` : '')], ['Related permits', l.related?.slice(0, 6).join('; ')], ['Source', l.sourceName]].filter(r => r[1]);
+  const rows = [['Permit number', l.no], ['Permit type', l.type], ['Status', l.status], ['Filed', l.applied && `${l.applied} (${ago(l.applied)})`], ['Approved', l.stage !== 'awarded' ? 'Not yet' : l.issued ? `${l.issued} (${ago(l.issued)})` : l.approvedSeen ? `${approvedText(l).slice(9)}. The city does not list the exact day` : 'Yes. The city does not list the day'], ['Job value', l.value && '$' + Math.round(l.value).toLocaleString()], ['Size', l.sqft && `${Math.round(l.sqft).toLocaleString()} sq ft`], ['Use', l.use], ['Address', where(l) + (l.zip ? ` ${l.zip}` : '')], ['Related permits', l.related?.slice(0, 6).join('; ')], ['Source', l.sourceName]].filter(r => r[1]);
   drawer.innerHTML = `<div class="dh"><button class="btn" data-do="close">${I.x}Close</button><label class="row sm"><span class="mid">Stage</span><select id="status" style="width:auto">${Object.entries(PIPELINE).map(([k, t]) => `<option value="${k}" ${c.status === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
-  <div class="db"><section><div class="row">${timeChip(l)}<span class="chip">${l.stage === 'awarded' ? 'Awarded' : 'Upcoming'}</span>${l.tags.map(t => `<span class="chip">${WORK[t][0]}</span>`).join('')}${c.dnc ? '<span class="chip due">Do not contact</span>' : ''}</div>
+  <div class="db"><section><div class="row">${timeChip(l)}${l.stage === 'awarded' ? '' : '<span class="chip">Waiting for approval</span>'}${l.tags.map(t => `<span class="chip">${WORK[t][0]}</span>`).join('')}${c.dnc ? '<span class="chip due">Do not contact</span>' : ''}</div>
   <h1 class="big">${esc(titleOf(l))}</h1><p class="mid">${esc(where(l))}, ${l.approx ? 'about ' : ''}${Math.max(1, Math.round(l.dist))} mi away${l.value ? `. <b style="color:var(--ink)">${money(l.value)} job</b>` : ''}</p>
   <ul class="why">${l.why.map(w => `<li>${esc(w)}</li>`).join('')}</ul></section>
   <section><h2>Who to contact</h2>${l.detail === 'pending' ? '<p class="say sm" id="fetching">Opening the permit page to get the contact…</p>' : ''}
@@ -312,7 +323,8 @@ function outreachView() {
 function followView() {
   const rows = S.all.filter(l => crm(l.id).followUp && !crm(l.id).dnc).sort((a, b) => crm(a.id).followUp.localeCompare(crm(b.id).followUp)), t = today(), wk = today(7);
   const G = [['Overdue', d => d < t], ['Today', d => d === t], ['Next 7 days', d => d > t && d <= wk], ['Later', d => d > wk]];
-  main.innerHTML = `<div class="top"><h1>Follow-ups</h1></div>` + (rows.length ? G.map(([n, fn]) => { const r = rows.filter(l => fn(crm(l.id).followUp)); return r.length ? `<h2 class="group">${n} <span class="mid">${r.length}</span></h2>${r.map(l => { const k = bestContact(l), a = S.activities.find(x => x.leadId === l.id && x.note); return `<div class="fu"><div><button class="link" style="padding:0" data-open="${esc(l.id)}">${esc(k?.name || k?.company || where(l))}</button> <span class="chip ${crm(l.id).followUp <= t ? 'due' : ''}">${niceDay(crm(l.id).followUp)}</span><div class="mid sm">${esc(titleOf(l))}</div>${a ? `<div class="sm">You wrote: ${esc(a.note.slice(0, 160))}</div>` : ''}</div><div class="row">${k?.phone ? `<a class="btn main" href="${tel(k)}" data-reach="call" data-id="${esc(l.id)}">${I.call}Call</a>` : ''}<button class="btn" data-done="${esc(l.id)}">Done</button></div></div>`; }).join('')}` : ''; }).join('')
+  const ok = S.all.filter(justOk).sort(byApproval), okPart = ok.length ? `<section class="group-s"><div><h2>Approved since you last talked (${ok.length})</h2><p class="sm mid">They are cleared to start, so this is a good day to call again.</p></div>${leadRows(ok)}</section>` : '';
+  main.innerHTML = `<div class="top"><h1>Follow-ups</h1></div>` + okPart + (!rows.length && ok.length ? '' : rows.length ? G.map(([n, fn]) => { const r = rows.filter(l => fn(crm(l.id).followUp)); return r.length ? `<h2 class="group">${n} <span class="mid">${r.length}</span></h2>${r.map(l => { const k = bestContact(l), a = S.activities.find(x => x.leadId === l.id && x.note); return `<div class="fu"><div><button class="link" style="padding:0" data-open="${esc(l.id)}">${esc(k?.name || k?.company || where(l))}</button> <span class="chip ${crm(l.id).followUp <= t ? 'due' : ''}">${niceDay(crm(l.id).followUp)}</span><div class="mid sm">${esc(titleOf(l))}</div>${a ? `<div class="sm">You wrote: ${esc(a.note.slice(0, 160))}</div>` : ''}</div><div class="row">${k?.phone ? `<a class="btn main" href="${tel(k)}" data-reach="call" data-id="${esc(l.id)}">${I.call}Call</a>` : ''}<button class="btn" data-done="${esc(l.id)}">Done</button></div></div>`; }).join('')}` : ''; }).join('')
     : '<div class="empty"><h2>Nothing to follow up on</h2><p class="mid">When someone says to call back later, pick a date as you save the call. They will be waiting here on that day.</p></div>');
 }
 
@@ -421,7 +433,7 @@ function watch() {
   }, S.scan.running ? 1800 : 60000);
 }
 async function announce({ added, moved }) {
-  const t = [added && `${added} new ${added === 1 ? 'lead' : 'leads'}`, moved && `${moved} just awarded`].filter(Boolean).join(', '); toast(t);
+  const t = [added && `${added} new ${added === 1 ? 'lead' : 'leads'}`, moved && `${moved} just approved`].filter(Boolean).join(', '); toast(t);
   if (store.get('notify') && 'Notification' in window && Notification.permission === 'granted') (await navigator.serviceWorker?.getRegistration())?.showNotification('Sparrow', { body: t, icon: 'icons/192.png' });
 }
 function csv() {
@@ -431,7 +443,7 @@ function csv() {
 }
 
 const DO = {
-  area: areaModal, helper: () => { modal.close(); wantSync = null; helperModal(); }, resync: async () => { modal.close(); if (wantSync) await startSync(wantSync); }, copyext: async () => { await navigator.clipboard.writeText('chrome://extensions'); toast('Copied. Paste it in a new tab.'); }, cancel: () => modal.close(), copyask: async () => { const t = $('#asktext'); t.select(); await navigator.clipboard.writeText(t.value); toast('Copied. Paste it into an email or the city form.'); }, close: () => drawer.close(), csv, more: () => { shown += 40; list(); }, moreBare: () => { shownBare += 24; list(); },
+  area: areaModal, helper: () => { modal.close(); wantSync = null; helperModal(); }, resync: async () => { modal.close(); if (wantSync) await startSync(wantSync); }, copyext: async () => { await navigator.clipboard.writeText('chrome://extensions'); toast('Copied. Paste it in a new tab.'); }, cancel: () => modal.close(), copyask: async () => { const t = $('#asktext'); t.select(); await navigator.clipboard.writeText(t.value); toast('Copied. Paste it into an email or the city form.'); }, close: () => drawer.close(), csv, more: () => { shown += 40; list(); }, moreWait: () => { shownWait += 40; list(); }, moreBare: () => { shownBare += 24; list(); },
   scan: async () => { S.scan = (await api('POST', 'scan', {})).scan; view() === 'leads' ? list() : render(); watch(); },
   seen: async () => { await api('POST', 'seen', {}); S.seenAt = Date.now(); filters.fresh = false; hydrate(S); render(); },
   fresh: () => { filters = filters.fresh ? { ...filters, fresh: false } : { ...F0, stage: 'all', done: 'all', fresh: true }; render(); },
@@ -455,7 +467,7 @@ const DO = {
   hide: async () => { await patch(openId, { hidden: !crm(openId).hidden }); refresh(); drawer.close(); },
 };
 const redrawLog = () => { const n = $('#lnote').value; $('#log').innerHTML = logForm(openId); $('#lnote').value = n; };
-function setFilter(k, v) { filters[k] = v; shown = 25; const side = $('.filters.side'); if (side) side.innerHTML = filterPanel(); list(); }
+function setFilter(k, v) { filters[k] = v; shown = shownWait = 12; const side = $('.filters.side'); if (side) side.innerHTML = filterPanel(); list(); }
 
 document.addEventListener('click', guard(async e => {
   const t = e.target.closest('[data-reach],[data-do],[data-seg],[data-work],[data-out],[data-fu],[data-saved],[data-unsave],[data-src],[data-rmsrc],[data-done],[data-pick],[data-radius],[data-arad],[data-report],[data-ask],[data-sync],[data-city],[data-syncsrc],[data-open]'); if (!t) return;
@@ -485,7 +497,7 @@ let pt, qt;
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'ptext' && t.value.length > 40) { const id = openId; clearTimeout(pt); pt = setTimeout(guard(async () => { await api('POST', 'parse', { leadId: id, text: t.value }); await reload(); if (openId === id) drawLead(); refresh(); toast('Contact added'); }), 400); }
-  if (t.id === 'q') { clearTimeout(qt); qt = setTimeout(() => { filters.q = t.value; shown = 25; list(); }, 160); }
+  if (t.id === 'q') { clearTimeout(qt); qt = setTimeout(() => { filters.q = t.value; shown = shownWait = 12; list(); }, 160); }
   if (t.id === 'place') { area.place = null; clearTimeout(pt); pt = setTimeout(guard(async () => { const q = t.value, r = await api('GET', `places?q=${encodeURIComponent(q)}`); if (!$('#place') || $('#place').value !== q) return; $('#opts').innerHTML = r.map(p => `<button type="button" data-pick="${esc(JSON.stringify(p))}">${esc(p.name)}</button>`).join(''); $('#opts').hidden = !r.length; }), 180); }
 });
 document.addEventListener('change', guard(async e => {

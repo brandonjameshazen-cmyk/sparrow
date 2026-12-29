@@ -256,3 +256,17 @@ test('Phone book: a contractor phone from one city fills the same company in ano
   const out = fillPhones([lead('a', 'CBH Homes'), lead('b', 'Toll Brothers, Inc.'), lead('c', 'Kreizenbeck Constructors'), lead('d', 'To Be Determined'), lead('e', 'KB Home'), lead('f', 'Someone Else LLC')], book).map(l => l.contacts[0].phone);
   assert.deepEqual(out, ['(208) 555-0111', '(208) 555-0112', '(208) 555-0113', null, '(208) 555-0115', null]);
 });
+test('Approvals: a permit that gets approved is noticed, dated, listed first and never goes back to waiting', async () => {
+  const { approvedOn, byApproval, groupJobs } = await import('../public/core.js'), db = openDb(':memory:'), now = Date.now();
+  const L = (id, o) => ({ id, source: 's', no: id, applied: day(40), stage: 'upcoming', status: 'In Review', tags: [], contacts: [], ...o }), ok = { stage: 'awarded', status: 'Issued' };
+  db.saveLead(L('a'), now - 5 * 864e5); assert.equal(approvedOn(db.lead('a')), null);
+  assert.equal(db.saveLead(L('a', ok)), 'moved'); let a = db.lead('a'); assert.deepEqual([approvedOn(a), a.approvedAfter], [day(0), day(5)]);
+  assert.equal(db.saveLead(L('a', ok)), 'same'); assert.equal(approvedOn(db.lead('a')), day(0)); // the date survives later scans
+  db.saveLead(L('a')); assert.equal(db.lead('a').stage, 'awarded'); // an older report read late
+  db.saveLead(L('g'), now - 30 * 864e5); db.saveLead(L('g', ok)); assert.equal(approvedOn(db.lead('g')), day(30)); // a month between looks is not passed off as today
+  db.saveLead(L('b')); db.saveLead(L('b', { ...ok, applied: null, issued: day(3) })); const b = db.lead('b'); assert.deepEqual([approvedOn(b), b.applied], [day(3), day(40)]);
+  assert.equal(db.saveLead(L('old', ok), now, true), 'new'); assert.equal(db.lead('old').firstSeen, 1); db.close(); // found while looking back: not flagged as new
+  const s = (id, score, o) => ({ id, score, ...o }), rows = [s('wait', 99, { stage: 'upcoming' }), s('late', 90, { stage: 'awarded', issued: day(50) }), s('today', 40, { stage: 'awarded', issued: day(1) }), s('best', 60, { stage: 'awarded', issued: day(4) })];
+  assert.deepEqual(rows.sort((x, y) => byApproval(x, y)).map(r => r.id), ['best', 'today', 'late', 'wait']);
+  const [job] = groupJobs([L('x', { no: 'BLD-10001', address: '1 Oak St', value: 9 }), L('y', { no: 'BLD-10001', address: '1 Oak St', ...ok, issued: day(2) })]); assert.deepEqual([job.stage, approvedOn(job)], ['awarded', day(2)]);
+});
