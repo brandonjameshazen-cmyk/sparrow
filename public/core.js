@@ -150,7 +150,7 @@ const HUMAN = /^\p{L}[\p{L}.'’-]*(?:,? [\p{L}.'’-]+){1,4}$/iu, FIRM = /\b(ll
 export const isPerson = c => !!c.name && HUMAN.test(c.name.trim()) && !FIRM.test(c.name);
 /** The person who applied. Once the permit's own page has been read, any person it names other than the owner will do. */
 export function applicantOf(l) {
-  const all = contactsOf(l); return all.find(c => c.role === 'added' && c.name) || all.find(c => c.role === 'applicant' && isPerson(c)) || (l.detail === 'done' && all.find(c => c.role !== 'owner' && isPerson(c))) || null;
+  const all = contactsOf(l); return all.find(c => c.role === 'added' && c.name) || all.find(c => c.role === 'applicant' && isPerson(c)) || all.find(c => c.role === 'contractor' && c.company && isPerson(c)) || (l.detail === 'done' && all.find(c => c.role !== 'owner' && isPerson(c))) || null; // a person named beside the contractor handles the permit
 }
 /** Remembers who applied for each company: { company key: { name, phone, email } }. */
 export function learnPeople(contacts, book = {}, firm = null) {

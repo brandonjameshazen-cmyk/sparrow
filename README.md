@@ -39,7 +39,9 @@ Then open the link on your phone and choose Add to Home Screen.
 | Kuna | Monthly report, picked up by the daily scan |
 | Canyon County (land outside city limits) | Live county permit map, scanned daily |
 | Every main city | New developments filed with the city, from COMPASS, the regional planning agency. Early plans, not building permits |
-| Meridian, Nampa | You add their PDF reports |
+| Caldwell, Garden City | Monthly report, read by itself every six hours |
+| Nampa | Weekly report, read by itself a few at a time; stops when the site says so, and the helper reads the rest |
+| Meridian | You open its reports page and the helper reads the PDFs |
 | Star, Middleton, Caldwell | Closed to software. Settings has a ready public records request |
 
 Sparrow does not get around sites that block software.
@@ -91,3 +93,5 @@ Meridian's permit reports print the contractor's phone. Those files are open for
 A lead counts as found when Sparrow has a number and the name of the person who applied. A company number alone keeps it in the lower list. City reports and the Canyon County map name only the contractor, so the applicant comes from the permit's own page, which the person opens: Meridian, Eagle, Kuna and Star from the city's own permit search, which also gives each permit's address, and Nampa and Caldwell from a search with the number filled in. `Sync all permits` goes through the cities in turn, new permits first and then applicants, one page per press. An applicant is then shown on the same company's other permits, marked as coming from another permit. Canyon County does not publish applicants.
 
 The helper reads a permit page however it was reached: from Sync, from a city's own list, or opened by hand on a covered city site. Other pages on those sites are left alone, and form boxes a person can type in are never read. When a page gives no applicant, the button in the corner says so and can copy the page's words, so its layout can be added to `lib/sync.js`.
+
+Caldwell's newest reports are printed as drawn shapes with no text in them. `lib/outline.js` reads those by comparing each shape with the examples in `data/letters.txt`. Report pages that programs may open are listed as `watch` in `data/portals.json`, with `links` for the files to read and `only` for the permit types to keep.

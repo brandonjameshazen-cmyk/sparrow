@@ -76,7 +76,7 @@ chrome.runtime.onMessage.addListener((m, { tab }, reply) => {
     if (m.do === 'city') return advance(tab);
     if (m.do === 'open') { if (!tab.url.startsWith(SPARROW + '/') || !/^https:\/\//.test(m.url)) return {}; await S.set({ queue: { ids: m.ids || [], seen: [] } }); await open(m, tab); return {}; }
     if (m.do === 'next') return next(tab);
-    if (m.do === 'reports') { const r = await call('sync/reports', { page: tab.url, city: (await jobOf(tab))?.city, files: m.files, load: m.load }); if (r.list) await result(tab, r); return r; }
+    if (m.do === 'reports') { const r = await call('sync/reports', { page: tab.url, city: (await jobOf(tab))?.city, files: m.files, load: m.load, since: m.since }); if (r.list) await result(tab, r); return r; }
     // A report the person asked for on a city page, read there and passed on.
     if (m.do === 'pdf') { const b = Uint8Array.from(atob(m.data), c => c.charCodeAt(0)), x = await call(`report?name=${encodeURIComponent(m.name)}&url=${encodeURIComponent(m.url)}&city=${encodeURIComponent(m.city)}`, b, 'application/pdf'), r = x.error ? x : { list: x }; await result(tab, r); return r; }
     if (m.do === 'job') return { job: await jobOf(tab), then: later((await S.get('queue')).queue) };

@@ -169,14 +169,14 @@ const CITY_ORDER = ['Meridian', 'Eagle', 'Nampa', 'Caldwell', 'Kuna', 'Star', 'M
 // The one synced last stands out in green for a minute, or until the next one is synced.
 let just = null, justT = 0;
 function justSynced(id) { just = id; clearTimeout(justT); justT = setTimeout(() => { just = null; if (view() === 'leads') list(); }, 60000); }
-const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 7;
+const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 8;
 async function startSync(want) {
   if (preview) return toast('This preview is a snapshot. Sync works on your live site.');
   if (!helperOn()) { wantSync = want; return helperModal(); }
   if (want.all) { // every city in turn: its new permits first, then the people who applied
     const near = S.sources.filter(s => !s.off && s.state === 'ID'), rank = s => { const i = CITY_ORDER.indexOf(s.city); return i < 0 ? 99 : i; }, stops = [];
     for (const s of near.sort((a, b) => rank(a) - rank(b))) {
-      const name = s.city || s.name.replace(/, ID$/, ''); if (s.kind === 'report' && S.coverage.some(c => c.report === s.report)) stops.push({ name, city: s.city });
+      const name = s.city || s.name.replace(/, ID$/, ''); if (s.kind === 'report' && (s.behind ? s.pdf : S.coverage.some(c => c.report === s.report))) stops.push({ name, city: s.city });
       const ids = needIds.filter(id => lead(id)?.source === s.id); if (ids.length && s.search && !isDown({ source: s.id })) stops.push({ name, ids });
     }
     if (!stops.length) return toast('Everything is synced');
@@ -196,7 +196,7 @@ function cityButtons() {
   const n = new Map(); for (const id of bareIds) { const s = lead(id)?.source; n.set(s, (n.get(s) || 0) + 1); }
   const b = [...n].map(([id, c]) => [S.sources.find(s => s.id === id), c]).filter(([s]) => s?.search).sort((a, z) => z[1] - a[1]).map(([s, c]) => `<button class="btn" data-syncsrc="${esc(s.id)}">${I.sync}${esc(s.city || s.name.replace(/, ID$/, ''))} <span class="mid">${c.toLocaleString('en-US')}</span></button>`);
   const d = (S.down || []).filter(d => S.all.some(l => d.ids.includes(l.source))).map(d => `<span class="sm mid">${esc(d.name)}'s site is down right now</span>`);
-  const r = S.sources.filter(s => s.pdf && S.coverage.some(c => c.report === s.report)).map(s => `<button class="btn" data-city="${esc(s.city)}">${I.sync}${esc(s.city)} reports</button>`);
+  const r = S.sources.filter(s => s.pdf && (s.behind || S.coverage.some(c => c.report === s.report))).map(s => `<button class="btn" data-city="${esc(s.city)}">${I.sync}${esc(s.city)} reports</button>`);
   const reports = r.length ? `<div class="row citysync"><b>Get new permits</b>${r.join('')}</div>` : '';
   return reports + (b.length + d.length ? `<div class="row citysync"><b>Find applicants</b>${b.join('')}${d.join('')}</div>` : '');
 }
@@ -209,7 +209,7 @@ setInterval(async () => {
 function helperModal() {
   if (phoneSized()) { modal.innerHTML = '<div class="mb"><h2>Sync from a computer</h2><p>Sync needs a small helper that only works in Chrome or Edge on a computer. What you sync there shows up here on your phone too.</p><button class="btn main" data-do="cancel">OK</button></div>'; return modal.showModal(); }
   const old = !!(document.documentElement.dataset.sync || document.documentElement.dataset.helper);
-  modal.innerHTML = `<div class="mb"><h2>${old ? 'Update the Sync helper' : 'Set up Sync, one time'}</h2><p>${old ? 'The new one can sync every city in one run, and reads the applicant on any permit you open.' : 'City sites only open for people, so you open each permit and this small helper reads it for you. It works in Chrome and Edge on a computer.'}</p>
+  modal.innerHTML = `<div class="mb"><h2>${old ? 'Update the Sync helper' : 'Set up Sync, one time'}</h2><p>${old ? 'The new one shows you each step on the city page and rings what to click.' : 'City sites only open for people, so you open each permit and this small helper reads it for you. It works in Chrome and Edge on a computer.'}</p>
   <ol class="steps"><li><a class="btn main" href="/api/sync.zip" download="sparrow-sync.zip">Download the helper</a><p>Unzip it. Keep the folder somewhere it can stay.</p></li>
   <li><p>Open a new tab and go to this address:</p><div class="row"><code>chrome://extensions</code><button class="btn" data-do="copyext">Copy</button></div><p>${old ? 'Press <b>Remove</b> on the old Sparrow Sync.' : 'Turn on <b>Developer mode</b> at the top right.'}</p></li>
   <li><p>Press <b>Load unpacked</b> and pick the new <b>sparrow-sync</b> folder.</p></li></ol><p class="say" id="helperstate" role="status">Waiting for the helper. This page notices by itself.</p><button class="btn" data-do="cancel">Close</button></div>`;
@@ -389,7 +389,7 @@ function reportModal(key) {
   reportCity = src.city;
   modal.innerHTML = `<div class="mb"><h2>Add ${esc(src.city)} permits</h2><p>${esc(src.city)}'s site only opens for people, so you open it and Sparrow reads what you see.</p>
   ${src.newest ? `<p class="sm mid">You have permits up to ${shortDay(src.newest)}.</p>` : ''}
-  <section class="stack"><h3>From the city's site</h3><p>${src.pdf ? src.open ? 'Open the page where the city lists its permit reports, then press Add them all. Sparrow remembers that page for next time.' : 'A button on the reports page adds the newest one, then the next.' : 'Search the last few weeks there. Sparrow adds each list of permits as it shows.'}</p>
+  <section class="stack"><h3>From the city's site</h3><p>${src.pdf ? src.open ? 'Sparrow opens the page where the city lists its reports, and shows you what to press.' : 'Sparrow opens the reports page and shows you what to press, newest report first.' : 'Search the last few weeks there. Sparrow adds each list of permits as it shows.'}</p>
   <div class="row"><button class="btn main" data-city="${esc(src.city)}">Open ${esc(src.city)}'s permits</button></div>
   ${on ? '' : `<p class="sm mid">This way needs the Sync helper. <button class="link" data-do="helper">Set it up</button></p>`}</section>
   <section class="stack"><h3>From a file</h3><label class="f">Add PDFs you saved<input type="file" id="pdf" accept="application/pdf,.pdf" multiple></label>

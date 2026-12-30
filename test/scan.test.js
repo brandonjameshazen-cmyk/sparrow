@@ -153,10 +153,11 @@ test('Meridian and Nampa reports are read into leads', async () => {
 });
 test('only offices inside the circle are used, and coverage is honest', () => {
   const boise = { lat: 43.615, lng: -116.202 }, names = r => builtins().filter(s => near(s, { ...boise, radius: r })).map(s => s.city);
-  assert.deepEqual(names(10), ['Boise', 'Eagle', 'Meridian']); assert.deepEqual(names(40), ['Boise', 'Eagle', 'Kuna', null, null, 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Middleton']);
+  assert.deepEqual(names(10), ['Boise', 'Eagle', 'Meridian', 'Garden City']); assert.deepEqual(names(40), ['Boise', 'Eagle', 'Kuna', null, null, 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Middleton', 'Garden City']);
   assert.equal(near({ custom: true, lat: 45, lng: -116 }, { ...boise, radius: 40 }), false);
   const c = coverage(boise, 40, builtins()), how = n => c.find(x => x.city === n)?.how;
-  assert.deepEqual(['Boise', 'Eagle', 'Kuna', 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Emmett'].map(how), ['auto', 'auto', 'auto', 'report', 'report', 'report', 'report', 'none']);
+  assert.deepEqual(['Boise', 'Eagle', 'Kuna', 'Meridian', 'Nampa', 'Caldwell', 'Star', 'Emmett'].map(how), ['auto', 'auto', 'auto', 'report', 'auto', 'auto', 'report', 'none']);
+  assert.equal(coverage(boise, 40, builtins().map(s => ({ ...s, watchError: s.watch && 'x' }))).find(x => x.city === 'Nampa').how, 'report'); // when a city stops answering, the person can still add its reports
   assert.ok(['Boise', 'Meridian', 'Nampa', 'Caldwell', 'Eagle', 'Kuna', 'Star', 'Middleton', 'Garden City'].every(n => c.find(x => x.city === n)?.plans), 'every main city has at least one automatic source');
   assert.equal(coverage(boise, 40, []).find(x => x.city === 'Star').how, 'blocked');
 });
@@ -290,4 +291,24 @@ test('Applicants: read from many page layouts, and never from a sentence about a
   assert.equal(who('The applicant must sign here\nApplicant is responsible for all fees'), undefined);
   assert.equal(readPermit('Contractor: Diamond Heating & Cooling\nPermit #: 204674').contacts.some(c => c.name), false);
   assert.equal(leadForPage([{ id: 'a', no: 'X-1', address: '973 N Cove Colony Way' }], { url: 'https://portal.iworq.net/EAGLE/permit/600/1', text: 'Permit Address 973 North Cove Colony', hint: 'a' })?.id, 'a');
+});
+test('Reports: one lone column on a page, fees next to dates, and the person beside the contractor', () => {
+  const L = (page, y, ...c) => Object.assign(c, { page, y });
+  const rows = gridRows([L(1, 700, [50, 'Type']), L(1, 680, [50, 'Residential Permit Accessory']), L(1, 660, [50, 'Residential Permit']),
+    L(2, 700, [50, 'Subtype'], [270, 'Permit#'], [350, 'Address']), L(2, 680, [50, 'Total Records: 1']), L(2, 660, [50, 'New Construction'], [270, 'BR26-000009'], [350, '9 Elm St']),
+    L(3, 700, [50, 'Description']), L(3, 660, [50, 'NEW SFD']), L(4, 700, [50, 'Structure Type'], [170, 'Status'], [250, 'Contractor']), L(4, 660, [170, 'Issued'], [250, 'Sage Homes, LLC - ANNA REED RCE-2174']),
+    L(5, 700, [50, '# of Units'], [119, 'Square Footage'], [215, 'Valuation'], [290, 'Total Fees'], [357, 'Issue Date']), L(5, 680, [109, '3'], [189, '9000'], [240, '999999'], [311, '55']), L(5, 660, [109, '1'], [189, '2480'], [238, '156628.23'], [311, `25403.98 ${us(4)}`])]);
+  const [l] = rowsToLeads(rows, cw()).values(); assert.deepEqual([l.no, l.issued, l.value, l.sqft, l.contacts[0].company, l.contacts[0].name], ['BR26-000009', day(4), 156628.23, 2480, 'Sage Homes, LLC', 'Anna Reed']);
+  assert.equal([...rowsToLeads([{ 'Permit#': 'FP26-000001', Type: 'City Fire Permit', Contractor: 'Ash Fire', 'Issue Date': us(3) }], cw()).values()].length, 0); // building permits only
+});
+test('Garden City: its spreadsheet is read, building permits only', async () => {
+  const csv = `Permit Type: ,Permit No.,Issue Status:,Issue Date:,Description:,Project Value:,Contractor:,Address:,Parcel:\r\nResSFH,BLDFY2027-0015,Issued,${us(6)},"NEW HOME, TWO STORY","$750,000.00",OAK DESIGNS  LLC  ,445 E LOTUS LN ,R1\r\nGEP,GEPFY2027-0001,Issued,${us(6)},EROSION,$0.00,X  ,1 A ST ,R2\r\n`;
+  const r = await readReport(Buffer.from(csv), builtins(), { city: 'Garden City', name: 'https://x.test/November%202026.csv' });
+  assert.deepEqual(r.leads.map(l => [l.no, l.issued, l.value, l.desc, l.contacts[0].company, l.city]), [['BLDFY2027-0015', day(6), 750000, 'NEW HOME, TWO STORY', 'OAK DESIGNS LLC', 'Garden City']]);
+});
+test('Drawn reports: strokes are told apart by the letters around them', async () => {
+  const { strokes, glyphs } = await import('../lib/outline.js'), I = '\u0001';
+  assert.deepEqual([`${I}ssued`, `Ca${I}dwe${I}${I}`, `M${I}LLER`, `${I}ocated`, `A${I}${I}`, `SER${I}ES`].map(strokes), ['Issued', 'Caldwell', 'MILLER', 'located', 'All', 'SERIES']);
+  const box = (x, y, w, h) => [0, x, y, 1, x + w, y, 1, x + w, y + h, 1, x, y + h, 4]; // two strokes and a dash in one drawing
+  assert.equal(glyphs([...box(0, 0, .5, 3.4), ...box(1.3, 0, .5, 3.4), ...box(3, 2, 1.3, .4)]).map(g => g.c).join(''), `${I}${I}-`);
 });
