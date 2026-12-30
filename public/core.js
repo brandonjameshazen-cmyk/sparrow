@@ -146,6 +146,24 @@ export function fillPhones(leads, saved = {}) {
 
 export const contactsOf = lead => (lead.contacts || []).filter((c, i, all) => (c.name || c.company || c.phone || c.email)
   && !all.slice(0, i).some(x => x.phone === c.phone && (x.email || null) === (c.email || null) && (x.name || '').toLowerCase() === (c.name || '').toLowerCase()));
+const HUMAN = /^[a-z][a-z.'-]*(?:,? [a-z.'-]+){1,4}$/i, FIRM = /\b(llc|inc|corp|co|company|ltd|homes?|construction|builders?|contract(ors?|ing)|services?|group|roofing|design|electric(al)?|plumbing|properties|development|church|city|county|trust|partners|architects?|owner|determined)\b/i;
+const isPerson = c => !!c.name && HUMAN.test(c.name.trim()) && !FIRM.test(c.name);
+/** The person who applied. Once the permit's own page has been read, any person it names other than the owner will do. */
+export function applicantOf(l) {
+  const all = contactsOf(l); return all.find(c => c.role === 'added' && c.name) || all.find(c => c.role === 'applicant' && isPerson(c)) || (l.detail === 'done' && all.find(c => c.role !== 'owner' && isPerson(c))) || null;
+}
+/** Remembers who applied for each company: { company key: { name, phone, email } }. */
+export function learnPeople(contacts, book = {}, firm = null) {
+  for (const c of contacts) if (c.role === 'applicant' && isPerson(c)) for (const k of companyKeys(c.company || firm)) book[k] = { name: c.name, phone: c.phone || null, email: c.email || null };
+  return book;
+}
+/** The same person usually applies for all of a company's permits, so permits not read yet show that name, marked as borrowed. */
+export function fillPeople(leads, book = {}) {
+  for (const l of leads) if (l.detail !== 'done' && !applicantOf(l)) for (const c of l.contacts) {
+    const k = companyKeys(c.company).find(k => Object.hasOwn(book, k)); if (!k) continue; l.contacts = [{ role: 'applicant', company: c.company, ...book[k], borrowed: true }, ...l.contacts]; break;
+  }
+  return leads;
+}
 export function bestContact(lead) {
   const rank = { added: 0, applicant: 1, contractor: 2, owner: 3, architect: 4 };
   return contactsOf(lead).map((c, i) => [(c.phone ? 0 : 10) + (c.email ? 0 : 5) + (rank[c.role] ?? 5) + i / 10, c])

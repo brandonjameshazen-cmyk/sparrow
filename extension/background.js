@@ -38,7 +38,7 @@ async function next(tab, start) {
 }
 async function result(tab, r) {
   if (r.error) mark(tab.id, '!', r.error, '#b3261e');
-  else if (r.saved) mark(tab.id, r.reach ? '✓' : '–', r.reach ? 'Saved to Sparrow' : 'Saved, but this page shows no phone or email', r.reach ? '#13704a' : '#4f6679');
+  else if (r.saved) mark(tab.id, r.who ? '✓' : '–', r.who ? 'Applicant saved to Sparrow' : 'Saved, but this page names no applicant', r.who ? '#13704a' : '#4f6679');
   else if (r.list) mark(tab.id, `+${r.list.added}`, `${r.list.city}: ${r.list.count} permits read, ${r.list.added} new`);
   if (r.error || r.saved || r.list || r.linked) await tell(r);
 }

@@ -85,3 +85,7 @@ Before opening a page, Sparrow checks that the city's site is answering. If it r
 ## Reports and the phone book
 
 Meridian's permit reports print the contractor's phone. Those files are open for download, so Sparrow reads the ones it knows about by itself (`reports` in `data/portals.json`), and the helper offers any newer ones found on the city's reports page. Nampa and Caldwell only serve their files to people, so there the helper reads one report per press. Every number is kept under the company's name and fills in that company's permits in every city; the lead says when a number came from another permit. When a city's permit pages turn out to list no phones, Sparrow says so and stops offering them.
+
+## Applicants
+
+A lead counts as found when Sparrow has a number and the name of the person who applied. A company number alone keeps it in the lower list. City reports and the Canyon County map name only the contractor, so the applicant comes from the permit's own page, which the person opens: Meridian permits open directly by number (`direct` in `data/portals.json`), Eagle, Kuna and Star from their permit lists, Nampa and Caldwell from a search with the number filled in. An applicant is then shown on the same company's other permits, marked as coming from another permit. Canyon County does not publish applicants.

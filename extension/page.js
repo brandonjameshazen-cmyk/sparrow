@@ -38,14 +38,18 @@
     }
     bar.say.textContent = text; bar.go.hidden = !button; bar.go.textContent = button || ''; bar.go.title = 'Alt+N';
   }
+  // The part of a permit page that has to be opened by the person before it shows names.
+  const tab = () => [...document.querySelectorAll('a,button,[role=tab],li,h1,h2,h3')].filter(e => e.offsetParent !== null).map(e => e.innerText.trim()).find(t => /^(contacts?|applicant|people|more details|record info)$/i.test(t));
   function offer(r) {
-    if (going || busy || offered || !r || r.exact === undefined || /just a moment|attention required/i.test(document.title)) return; // leave the city's own checks alone
+    if (going || busy || offered || !r || (r.exact === undefined && !r.list) || /just a moment|attention required/i.test(document.title)) return; // leave the city's own checks alone
+    if (r.list && job.city) return show(`${count(r.list.count, 'permit')} read, ${r.list.added} new. Go to the city's next page for more`);
     const n = r.left, more = n ? `Next permit (${n} left)` : '';
     if (r.down) show(r.error); else if (r.failed) show(r.error, more);
-    else if (r.saved) show(r.reach ? 'Saved to Sparrow' : 'No phone or email on this one', more);
+    else if (r.saved) show(r.who ? 'Applicant saved' : r.reach ? 'Saved, but no person is named here' : 'No applicant on this one', more);
     else if (job.batch) r.exact ? show(`${r.exact} ${r.exact === 1 ? 'permit' : 'permits'} ready`, 'Open the first one') : show('Search for the last 60 days, then Sparrow takes it from here');
+    else if (r.match && tab()) show(`Open "${tab()}" on this page to get the applicant`, n ? 'Skip to the next permit' : '');
     else if (r.match || Date.now() - began > 6000) show('', n ? 'Skip to the next permit' : '');
-    if (r.quiet) show(`${r.quiet}'s permit pages list no phone numbers, so you can stop here`);
+    if (r.quiet) show(`${r.quiet}'s permit pages name no applicant, so you can stop here`);
     else if (r.saved && !n) bar.say.textContent += '. This city is done.';
   }
 

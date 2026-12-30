@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { extname, join, normalize as norm, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, miles, fillPhones, companyKey, companyKeys, learnPhones } from './public/core.js';
+import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, miles, applicantOf, fillPeople, learnPeople, fillPhones, companyKey, companyKeys, learnPhones } from './public/core.js';
 import { openDb } from './lib/db.js';
 import { makeScanner, EVERY } from './lib/scan.js';
 import { searchPlaces, nearestPlace, coverage, locate } from './lib/places.js';
@@ -73,21 +73,22 @@ const downNow = () => { const h = downHosts(); return h.map(host => { const at =
 const downName = url => downNow().find(d => d.host === hostOf(url))?.name;
 /** The leads from a list that still need their contact, split by whether the permit's own page is known. */
 function waiting(ids, skip = []) {
-  const all = db.sources(), no = new Set(skip), crm = db.crm(), phones = db.get('phones', {}), exact = [], rest = [], groups = new Map();
+  const all = db.sources(), no = new Set(skip), crm = db.crm(), people = db.get('people', {}), exact = [], rest = [], groups = new Map();
   for (const id of (Array.isArray(ids) ? ids : []).slice(0, 3000)) {
-    const l = db.lead(str(id)); if (!l || l.detail === 'done' || crm[l.id]?.dnc || l.contacts.some(c => c.phone || c.email)) continue;
+    const l = db.lead(str(id)); if (!l || l.detail === 'done' || crm[l.id]?.dnc || (applicantOf(l) && l.contacts.some(c => c.phone || c.email))) continue;
     const g = govPage(l, all); if (!g || g.noPhones) continue;
-    // One number fills in every permit of the same company, so each company is opened once, busiest first.
-    const ks = l.contacts.flatMap(c => companyKeys(c.company)); if (ks.some(k => Object.hasOwn(phones, k))) continue;
-    const k = ks[0] || l.id, x = groups.get(k) || { n: 0 }; groups.set(k, x); x.n++; if (no.has(l.id)) x.tried = true; else if (!x.l || (g.exact && !x.g.exact)) Object.assign(x, { l, g });
+    // One applicant fills in every permit of the same company, so each company comes up once before any comes up twice.
+    const ks = l.contacts.flatMap(c => companyKeys(c.company)); if (ks.some(k => Object.hasOwn(people, k))) continue;
+    const k = ks[0] || l.id, x = groups.get(k) || { n: 0, all: [] }; groups.set(k, x); x.n++; if (no.has(l.id)) x.tried = 1; else x.all.push({ l, g, x });
   }
-  for (const x of [...groups.values()].filter(x => x.l && !x.tried).sort((a, b) => b.n - a.n)) (x.g.exact ? exact : rest).push(x);
+  const list = [...groups.values()].flatMap(x => x.all.sort((a, b) => b.g.exact - a.g.exact).map((o, i) => ({ ...o, turn: i + (x.tried || 0) })));
+  for (const o of list.sort((a, b) => Math.min(a.turn, 1) - Math.min(b.turn, 1) || (b.l.stage === 'awarded') - (a.l.stage === 'awarded') || b.x.n - a.x.n)) (o.g.exact ? exact : rest).push(o);
   return { exact, rest };
 }
 const sync = {
   // A click on Sync: where the helper should go, and what to type into the city's search box when the permit's own page is not known yet.
   'POST /api/sync/open': async b => {
-    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); const site = db.get('pages', {})[s.id] || s.site; return await isDown(site) ? { down: s.city } : { url: site, city: s.city }; }
+    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); const site = b.apply && s.apply ? s.search.replace('{no}', '') : db.get('pages', {})[s.id] || s.site; return await isDown(site) ? { down: s.city } : { url: site, city: s.city, ...(b.apply && { batch: true }) }; }
     const l = needLead(b.leadId), g = govPage(l, db.sources()); if (!g) throw bad('No government page is known for this one');
     if (await isDown(g.url)) return { down: downName(g.url) };
     return { ...g, leadId: l.id, no: l.no, address: l.address };
@@ -124,14 +125,16 @@ async function capture(b) {
     db.tx(() => { for (const [l, link] of linksOnPage(tables, since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url)))) if (l.link !== link && !pageKey(l.link)) { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, link, detail: l.detail === 'done' ? 'done' : 'manual' }); out.linked++; } });
     if (tables.some(t => t?.length > 1 && t.some(r => r?.link)) && !pageKey(url)) return out; // a list of permits, not one permit
     const l = leadForPage(since, { url, text, hint: b.leadId }); if (!l) return out;
-    const d = readPermit(text), people = d.contacts.filter(c => c.phone || c.email || c.name || c.company); if (!people.length) return { ...out, match: true };
+    const d = readPermit(text, tables), people = d.contacts.filter(c => c.phone || c.email || c.name || c.company); if (!people.length || (!b.leadId && !pageKey(url) && !people.some(c => c.name))) return { ...out, match: true };
     const same = (a, c) => companyKey(a.company || a.name) === companyKey(c.company || c.name);
+    for (const c of people) if (c.company && !c.phone) { const old = l.contacts.find(a => a.phone && same(a, c)); if (old) c.phone = old.phone; } // the page may leave out a number the report had
     // A page that names only a person still gives the number for the one company on that permit.
     const firms = [...new Set(l.contacts.map(c => c.company).filter(Boolean))], known = people.some(c => c.company);
     learn([{ contacts: known || firms.length !== 1 ? people : people.filter(c => c.role !== 'owner').map(c => ({ ...c, company: firms[0] })) }]);
-    const found = people.some(c => c.phone || c.email), at = all.find(s => s.id === l.source), tally = { read: (at?.tally?.read || 0) + 1, found: (at?.tally?.found || 0) + found }; if (at) db.putSource({ ...at, tally });
+    db.set('people', learnPeople(people, db.get('people', {}), firms.length === 1 ? firms[0] : null));
+    const reach = people.some(c => c.phone || c.email), who = applicantOf({ detail: 'done', contacts: people }), found = reach || !!who, at = all.find(s => s.id === l.source), tally = { read: (at?.people?.read || 0) + 1, found: (at?.people?.found || 0) + found }; if (at) db.putSource({ ...at, people: tally });
     scanner.apply(l.id, { ...d, contacts: [...people, ...l.contacts.filter(c => !people.some(a => same(a, c)))].slice(0, 8) });
-    return { ...out, match: true, saved: true, leadId: l.id, reach: found, ...(tally.read >= 6 && !tally.found && { quiet: at.city || at.name }) };
+    return { ...out, match: true, saved: true, leadId: l.id, reach, who: !!who, ...(tally.read >= 6 && !tally.found && { quiet: at.city || at.name }) };
 }
 /** The browser helper, made for this exact address so there is nothing to set up. */
 function helper(req) {
@@ -145,7 +148,7 @@ function helper(req) {
 
 const api = {
   'GET /api/state': (_, u, crm = db.crm(), s = settings(), sources = db.sources()) => ({
-    settings: s, coverage: coverage(s.place, s.radius, sources), nextScan: (db.get('lastScan')?.at || Date.now()) + EVERY, leads: fillPhones(groupJobs(applyBook(db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10)), db.get('book', {})).filter(l => l.stage !== 'closed' || crm[l.id]), crm).slice(0, 8000), db.get('phones', {})), crm, activities: db.activities(),
+    settings: s, coverage: coverage(s.place, s.radius, sources), nextScan: (db.get('lastScan')?.at || Date.now()) + EVERY, leads: fillPeople(fillPhones(groupJobs(applyBook(db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10)), db.get('book', {})).filter(l => l.stage !== 'closed' || crm[l.id]), crm).slice(0, 8000), db.get('phones', {})), db.get('people', {})), crm, activities: db.activities(),
     sources, down: downNow(), scan: scanner.status, lastScan: db.get('lastScan'), seenAt: db.get('seenAt', 0), demo: process.env.SPARROW_DEMO === '1', locked: !!PASSWORD,
   }),
   'GET /api/status': () => ({ scan: scanner.status, lastScan: db.get('lastScan') }),

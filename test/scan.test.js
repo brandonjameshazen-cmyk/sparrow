@@ -270,3 +270,15 @@ test('Approvals: a permit that gets approved is noticed, dated, listed first and
   assert.deepEqual(rows.sort((x, y) => byApproval(x, y)).map(r => r.id), ['best', 'today', 'late', 'wait']);
   const [job] = groupJobs([L('x', { no: 'BLD-10001', address: '1 Oak St', value: 9 }), L('y', { no: 'BLD-10001', address: '1 Oak St', ...ok, issued: day(2) })]); assert.deepEqual([job.stage, approvedOn(job)], ['awarded', day(2)]);
 });
+test('Applicants: a company number is not enough, and one applicant covers the rest of that company', async () => {
+  const { applicantOf, learnPeople, fillPeople } = await import('../public/core.js'), src = builtins(), mer = src.find(s => s.city === 'Meridian');
+  const L = (id, o) => ({ id, no: id, source: mer.id, city: 'Meridian', stage: 'awarded', contacts: [{ role: 'contractor', name: null, company: 'Cedar Ridge Builders LLC', phone: '(208) 555-0100' }], ...o });
+  assert.equal(applicantOf(L('a')), null); assert.equal(applicantOf(L('a', { contacts: [{ role: 'applicant', name: 'Cedar Ridge Homes' }] })), null);
+  const book = learnPeople([{ role: 'applicant', name: 'Dana Reed', company: null, phone: '(208) 555-0101' }], {}, 'Cedar Ridge Builders'), [x] = fillPeople([L('b')], book); assert.deepEqual([applicantOf(x).name, applicantOf(x).borrowed], ['Dana Reed', true]);
+  assert.deepEqual(govPage(L('C-ADD-2026-0005'), src), { url: 'https://citizenportal.meridiancity.org/CitizenAccess/Cap/GlobalSearchResults.aspx?isNewQuery=yes&QueryText=C-ADD-2026-0005', exact: true });
+  const t = readPermit('Permit Number: RES-1-2026\nStatus: Issued\nContacts', [[{ Type: 'Contractor', Company: 'Oak Homes', 'First Name': '', 'Last Name': '' }, { Type: 'Applicant', Company: 'Oak Homes', 'First Name': 'Lee', 'Last Name': 'Park' }]]);
+  assert.deepEqual(t.contacts.map(c => [c.role, c.name, c.company]), [['contractor', null, 'Oak Homes'], ['applicant', 'Lee Park', 'Oak Homes']]);
+  assert.equal(readPermit('Contact Type: Applicant\nCompany: Oak Homes\nFirst Name: Lee\nLast Name: Park\nPhone: 208-555-0199').contacts[0].name, 'Lee Park');
+  const list = readList({ tables: [[{ Date: us(2), 'Record Number': 'R-NEW-2026-0100', 'Record Type': 'Residential New', Address: '5 Oak St, Meridian ID 83642', Status: 'In Review', link: 'https://citizenportal.meridiancity.org/CitizenAccess/Cap/CapDetail.aspx?capID1=26&capID2=0&capID3=1' }]] }, mer);
+  assert.deepEqual(list.map(l => [l.no, l.stage, l.applied]), [['R-NEW-2026-0100', 'upcoming', day(2)]]);
+});
