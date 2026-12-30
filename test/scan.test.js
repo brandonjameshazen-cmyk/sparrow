@@ -235,8 +235,13 @@ test('Caldwell: the spreadsheet report is read, also when its columns are split 
 });
 test('Sync: every lead goes to a government page, and a list on screen teaches the exact address', () => {
   const src = builtins(), of = c => src.find(s => s.city === c), at = l => govPage(l, src);
-  assert.equal(at({ source: of('Kuna').id, no: '58908', city: 'Kuna', link: of('Kuna').home }).url, 'https://portal.iworq.net/KUNA/permits/600');
-  assert.match(at({ source: of('Nampa').id, no: 'RES-1-2026', city: 'Nampa', link: null }).url, /nampaid-energovpub.*st=RES-1-2026$/);
+  assert.equal(at({ source: of('Kuna').id, no: '58908', city: 'Kuna', link: of('Kuna').home }).url, 'https://www.kunacity.id.gov/242/Building-Permit-Reports');
+  // Every city goes to the page the owner picked, even when an older version saved a link to another site.
+  const old = 'https://citizenportal.meridiancity.org/CitizenAccess/Cap/CapDetail.aspx?capID1=26&capID2=0&capID3=1';
+  for (const [c, u] of Object.entries({ Nampa: 'https://www.cityofnampa.us/427/Permit-Reports', Star: 'https://staridpermit.portal.iworq.net/STARID/permits/600', Meridian: 'https://meridiancity.org/community-development/building/construction-reports/', Eagle: 'https://portal.iworq.net/EAGLE/permits/600', Kuna: 'https://www.kunacity.id.gov/242/Building-Permit-Reports',
+    Middleton: 'https://www4.citizenserve.com/Portal/PortalController?Action=showSearchPage&ctzPagePrefix=Portal_&type=Permit&installationID=242', Caldwell: 'https://www.cityofcaldwell.org/Departments/Community-Development/Building-Safety-Division/Building-Bulletins-Reports', 'Garden City': 'https://gardencityidaho.org/departments/development-services/activity-reports/' })) {
+    const s = src.find(x => x.city === c), g = at({ source: s.id, no: 'X-1', city: c, link: s.sheet ? old : s.home, detail: 'manual' }); assert.equal(s.sheet ? g.url : s.search, u, c); assert.equal(!!g.sheet, !!s.sheet);
+  }
   const plan = src.find(s => s.plans); assert.match(at({ source: plan.id, no: 'H-1', city: 'Eagle', link: plan.home }).url, /iworq\.net\/EAGLE\/permits/);
   assert.equal(at({ source: src.find(s => s.county).id, no: 'BP1', city: 'Caldwell' }).noPhones, true);
   const link = 'https://portal.iworq.net/KUNA/permit/600/777', l = { id: 'k', no: '58908', address: '120 W Allspice Ct' };
@@ -276,7 +281,7 @@ test('Applicants: a company number is not enough, and one applicant covers the r
   const L = (id, o) => ({ id, no: id, source: mer.id, city: 'Meridian', stage: 'awarded', contacts: [{ role: 'contractor', name: null, company: 'Cedar Ridge Builders LLC', phone: '(208) 555-0100' }], ...o });
   assert.equal(applicantOf(L('a')), null); assert.equal(applicantOf(L('a', { contacts: [{ role: 'applicant', name: 'Cedar Ridge Homes' }] })), null);
   const book = learnPeople([{ role: 'applicant', name: 'Dana Reed', company: null, phone: '(208) 555-0101' }], {}, 'Cedar Ridge Builders'), [x] = fillPeople([L('b')], book); assert.deepEqual([applicantOf(x).name, applicantOf(x).borrowed], ['Dana Reed', true]);
-  assert.match(govPage(L('C-ADD-2026-0005'), src).url, /citizenportal\.meridiancity\.org.*CapHome\.aspx\?module=Dev-Services/);
+  assert.match(govPage(L('C-ADD-2026-0005'), src).url, /^https:\/\/meridiancity\.org\/.*construction-reports/);
   const t = readPermit('Permit Number: RES-1-2026\nStatus: Issued\nContacts', [[{ Type: 'Contractor', Company: 'Oak Homes', 'First Name': '', 'Last Name': '' }, { Type: 'Applicant', Company: 'Oak Homes', 'First Name': 'Lee', 'Last Name': 'Park' }]]);
   assert.deepEqual(t.contacts.map(c => [c.role, c.name, c.company]), [['contractor', null, 'Oak Homes'], ['applicant', 'Lee Park', 'Oak Homes']]);
   assert.equal(readPermit('Contact Type: Applicant\nCompany: Oak Homes\nFirst Name: Lee\nLast Name: Park\nPhone: 208-555-0199').contacts[0].name, 'Lee Park');

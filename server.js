@@ -99,7 +99,7 @@ function waiting(ids, skip = []) {
   const all = db.sources(), no = new Set(skip), crm = db.crm(), people = db.get('people', {}), exact = [], rest = [], groups = new Map();
   for (const id of (Array.isArray(ids) ? ids : []).slice(0, 3000)) {
     const l = db.lead(str(id)); if (!l || l.detail === 'done' || crm[l.id]?.dnc || (applicantOf(l) && l.contacts.some(c => c.phone || c.email))) continue;
-    const g = govPage(l, all); if (!g || g.noPhones) continue;
+    const g = govPage(l, all); if (!g || g.noPhones || g.sheet) continue;
     // One applicant fills in every permit of the same company, so each company comes up once before any comes up twice.
     const ks = l.contacts.flatMap(c => companyKeys(c.company)); if (ks.some(k => Object.hasOwn(people, k))) continue;
     const k = ks[0] || l.id, x = groups.get(k) || { n: 0, all: [] }; groups.set(k, x); x.n++; if (no.has(l.id)) x.tried = 1; else x.all.push({ l, g, x });
@@ -114,6 +114,10 @@ const sync = {
     if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); const site = s.site; return await isDown(site) ? { down: s.city } : { url: site, city: s.city, pdf: !!s.pdf }; }
     const l = needLead(b.leadId), g = govPage(l, db.sources()); if (!g) throw bad('No government page is known for this one');
     if (await isDown(g.url)) return { down: downName(g.url) };
+    if (g.sheet) { // everything the report says about this permit is already here, so the row is finished; the page offers any report not read yet
+      if (g.own && l.detail !== 'done') { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, detail: 'done' }); }
+      return { url: g.url, exact: true, ...(g.pdf && { city: g.city, pdf: true }), sheet: g.city, doneId: g.own ? l.id : null };
+    }
     return { ...g, src: l.source, leadId: l.id, no: l.no, address: l.address };
   },
   // Working through one city: the next permit whose own page is known, or the city's permit list when none are known yet.
@@ -141,6 +145,7 @@ const sync = {
 };
 /** Addresses that belong to one permit, not to a list. */
 const ownPage = u => /\/permit\/\d+\/\d+|#\/permit\/|[?&](permit|record|case)_?id=/i.test(u);
+const onSite = (l, url, all) => { const h = hostOf(url); return hostOf(govPage(l, all)?.url) === h || !!all.find(s => s.id === l.source)?.hosts?.some(x => h === x || h.endsWith('.' + x)); };
 async function capture(b) {
     const url = str(b.url, 2000), text = String(b.text || '').slice(0, 400000), tables = Array.isArray(b.tables) ? b.tables : [], out = { linked: 0 };
     if (isErrorPage(text)) { sawDown(url); const n = downName(url); return { down: n, error: `${n}'s permit site is down right now` }; }
@@ -152,12 +157,12 @@ async function capture(b) {
     // Searching a city by date also shows permits that are not in any report yet, so those are added on the way.
     const list0 = !b.city && all.find(s => s.id === b.src && s.kind === 'report' && hostOf(s.search) === hostOf(url));
     if (list0 && !pageKey(url) && !ownPage(url)) { const got = readList({ tables, text }, list0).map(l => ({ ...l, approx: true, ...locate(l.address, list0) })); if (got.length > 1) { const had = new Set(got.filter(l => db.lead(l.id)).map(l => l.id)); keepLeads(list0.id, got); out.fresh = got.filter(l => !had.has(l.id) && db.lead(l.id)).map(l => l.id); } }
-    db.tx(() => { for (const [l, link] of linksOnPage(tables, since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url)))) if (l.link !== link && !pageKey(l.link)) { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, link, detail: l.detail === 'done' ? 'done' : 'manual' }); out.linked++; } });
+    db.tx(() => { for (const [l, link] of linksOnPage(tables, since.filter(l => onSite(l, url, all)))) if (l.link !== link && !pageKey(l.link)) { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, link, detail: l.detail === 'done' ? 'done' : 'manual' }); out.linked++; } });
     // A list of permits, not one permit: several different permits of ours on one screen. A permit page may well have tables with links in it.
     const seen = new Set(tables.flatMap(t => (Array.isArray(t) ? t : []).flatMap(r => r && typeof r === 'object' ? Object.entries(r).filter(([k, v]) => /permit|record|case/i.test(k) && /\d/.test(v) && k !== 'link' && !/type|date|status/i.test(k)).map(x => x[1]) : [])));
     if (seen.size > 1 && !pageKey(url) && !ownPage(url)) return out;
-    const at0 = src || all.find(s => s.search && hostOf(s.search) === hostOf(url)), near = b.leadId ? since : since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url));
-    let l = leadForPage(near, { url, text, hint: b.leadId }) || (b.leadId && leadForPage(since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url)), { url, text }));
+    const at0 = src || all.find(s => s.search && hostOf(s.search) === hostOf(url)), near = b.leadId ? since : since.filter(l => onSite(l, url, all));
+    let l = leadForPage(near, { url, text, hint: b.leadId }) || (b.leadId && leadForPage(since.filter(l => onSite(l, url, all)), { url, text }));
     // A permit you opened yourself that Sparrow did not have yet.
     if (!l && at0 && readPermit(text, tables).contacts.some(isPerson)) { const x = pageLead(text, at0); if (x && (x.issued || x.applied) >= recent()) { db.saveLead({ ...x, link: url, detail: 'manual', approx: true, ...locate(x.address, at0) }); l = db.lead(x.id); } }
     if (!l) return { ...out, stranger: readPermit(text, tables).contacts.length > 0 };

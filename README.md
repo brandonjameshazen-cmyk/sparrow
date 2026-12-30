@@ -95,3 +95,5 @@ A lead counts as found when Sparrow has a number and the name of the person who 
 The helper reads a permit page however it was reached: from Sync, from a city's own list, or opened by hand on a covered city site. Other pages on those sites are left alone, and form boxes a person can type in are never read. When a page gives no applicant, the button in the corner says so and can copy the page's words, so its layout can be added to `lib/sync.js`.
 
 Caldwell's newest reports are printed as drawn shapes with no text in them. `lib/outline.js` reads those by comparing each shape with the examples in `data/letters.txt`. Report pages that programs may open are listed as `watch` in `data/portals.json`, with `links` for the files to read and `only` for the permit types to keep.
+
+Each Treasure Valley city has one page that Sync opens, set as `site` in `data/portals.json`. `sheet` marks the cities that publish reports (Meridian, Nampa, Caldwell, Kuna, Garden City): Sync opens the report page and never a separate permit portal, and the row shows what the report lists.
