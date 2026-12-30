@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { extname, join, normalize as norm, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, miles, applicantOf, fillPeople, learnPeople, fillPhones, companyKey, companyKeys, learnPhones } from './public/core.js';
+import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, miles, applicantOf, isPerson, fillPeople, learnPeople, fillPhones, companyKey, companyKeys, learnPhones } from './public/core.js';
 import { openDb } from './lib/db.js';
 import { makeScanner, EVERY } from './lib/scan.js';
 import { searchPlaces, nearestPlace, coverage, locate } from './lib/places.js';
@@ -14,7 +14,7 @@ import { parseDetail } from './lib/accela.js';
 import { readReport } from './lib/reports.js';
 import { get } from './lib/net.js';
 import { downHosts, hostOf, isDown, isErrorPage, isFailedPage, recheck, sawDown } from './lib/up.js';
-import { applyBook, govPage, leadForPage, linksOnPage, pageKey, readList, readPermit, reportMonth } from './lib/sync.js';
+import { applyBook, pageLead, govPage, leadForPage, linksOnPage, pageKey, readList, readPermit, reportMonth } from './lib/sync.js';
 import { zip } from './lib/zip.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url)), PUB = join(ROOT, 'public');
@@ -88,17 +88,17 @@ function waiting(ids, skip = []) {
 const sync = {
   // A click on Sync: where the helper should go, and what to type into the city's search box when the permit's own page is not known yet.
   'POST /api/sync/open': async b => {
-    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); const site = b.apply && s.apply ? s.search.replace('{no}', '') : db.get('pages', {})[s.id] || s.site; return await isDown(site) ? { down: s.city } : { url: site, city: s.city, ...(b.apply && { batch: true }) }; }
+    if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); const site = db.get('pages', {})[s.id] || s.site; return await isDown(site) ? { down: s.city } : { url: site, city: s.city, pdf: !!s.pdf }; }
     const l = needLead(b.leadId), g = govPage(l, db.sources()); if (!g) throw bad('No government page is known for this one');
     if (await isDown(g.url)) return { down: downName(g.url) };
-    return { ...g, leadId: l.id, no: l.no, address: l.address };
+    return { ...g, src: l.source, leadId: l.id, no: l.no, address: l.address };
   },
   // Working through one city: the next permit whose own page is known, or the city's permit list when none are known yet.
   'POST /api/sync/next': async b => {
     const { exact, rest } = waiting(b.ids, b.skip), x = exact[0] || rest[0]; if (!x) return { end: true };
     if (await isDown(x.g.url, true)) return { down: downName(x.g.url) };
-    if (!exact.length && b.start) return { url: x.g.search, batch: true, left: rest.length };
-    return { ...x.g, leadId: x.l.id, no: x.l.no, address: x.l.address, left: exact.length + rest.length };
+    if (!exact.length && b.start) return { url: x.g.search, batch: true, src: x.l.source, left: rest.length };
+    return { ...x.g, src: x.l.source, leadId: x.l.id, no: x.l.no, address: x.l.address, left: exact.length + rest.length };
   },
   // A city page with links to its permit reports. Says which are new, remembers the page, and reads the ones left open for download.
   'POST /api/sync/reports': async b => {
@@ -113,18 +113,32 @@ const sync = {
   // The page now on the person's screen. Anything that does not match a permit here is ignored.
   'POST /api/sync/capture': async b => {
     const r = await capture(b); if (!Array.isArray(b.ids)) return r;
+    if (r.fresh) b.ids = [...b.ids, ...r.fresh];
     const w = waiting(b.ids, [...(b.skip || []), r.leadId || b.leadId]); return { ...r, exact: w.exact.length, left: w.exact.length + w.rest.length };
   },
 };
+/** Addresses that belong to one permit, not to a list. */
+const ownPage = u => /\/permit\/\d+\/\d+|#\/permit\/|[?&](permit|record|case)_?id=/i.test(u);
 async function capture(b) {
     const url = str(b.url, 2000), text = String(b.text || '').slice(0, 400000), tables = Array.isArray(b.tables) ? b.tables : [], out = { linked: 0 };
     if (isErrorPage(text)) { sawDown(url); const n = downName(url); return { down: n, error: `${n}'s permit site is down right now` }; }
     if (isFailedPage(text)) { if (await isDown(url, true)) { const n = downName(url); return { down: n, error: `${n}'s permit site is down right now` }; } return { failed: true, error: 'The city could not load that permit' }; }
     const all = db.sources(), src = cityFor(hostOf(url), b.city && str(b.city)), since = db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10));
-    if (b.city && src) { const got = readList({ tables, text }, src).map(l => ({ ...l, approx: true, ...locate(l.address, src) })); if (got.length) return { ...out, list: keepLeads(src.id, got) }; }
+    if (b.city && src) { const got = readList({ tables, text }, src).map(l => ({ ...l, approx: true, ...locate(l.address, src) })); 
+      // One permit that names a person is the permit's own page, not a list, so it goes on to be read in full.
+      const one = got.length === 1 && readPermit(text, tables).contacts.some(isPerson); if (got.length) { const list = keepLeads(src.id, got); if (!one) return { ...out, list }; b = { ...b, leadId: got[0].id }; since.push(...[db.lead(got[0].id)].filter(Boolean)); } }
+    // Searching a city by date also shows permits that are not in any report yet, so those are added on the way.
+    const list0 = !b.city && all.find(s => s.id === b.src && s.kind === 'report' && hostOf(s.search) === hostOf(url));
+    if (list0 && !pageKey(url) && !ownPage(url)) { const got = readList({ tables, text }, list0).map(l => ({ ...l, approx: true, ...locate(l.address, list0) })); if (got.length > 1) { const had = new Set(got.filter(l => db.lead(l.id)).map(l => l.id)); keepLeads(list0.id, got); out.fresh = got.filter(l => !had.has(l.id) && db.lead(l.id)).map(l => l.id); } }
     db.tx(() => { for (const [l, link] of linksOnPage(tables, since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url)))) if (l.link !== link && !pageKey(l.link)) { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, link, detail: l.detail === 'done' ? 'done' : 'manual' }); out.linked++; } });
-    if (tables.some(t => t?.length > 1 && t.some(r => r?.link)) && !pageKey(url)) return out; // a list of permits, not one permit
-    const l = leadForPage(since, { url, text, hint: b.leadId }); if (!l) return out;
+    // A list of permits, not one permit: several different permits of ours on one screen. A permit page may well have tables with links in it.
+    const seen = new Set(tables.flatMap(t => (Array.isArray(t) ? t : []).flatMap(r => r && typeof r === 'object' ? Object.entries(r).filter(([k, v]) => /permit|record|case/i.test(k) && /\d/.test(v) && k !== 'link' && !/type|date|status/i.test(k)).map(x => x[1]) : [])));
+    if (seen.size > 1 && !pageKey(url) && !ownPage(url)) return out;
+    const at0 = src || all.find(s => s.search && hostOf(s.search) === hostOf(url)), near = b.leadId ? since : since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url));
+    let l = leadForPage(near, { url, text, hint: b.leadId }) || (b.leadId && leadForPage(since.filter(l => hostOf(govPage(l, all)?.url) === hostOf(url)), { url, text }));
+    // A permit you opened yourself that Sparrow did not have yet.
+    if (!l && at0 && readPermit(text, tables).contacts.some(isPerson)) { const x = pageLead(text, at0); if (x && (x.issued || x.applied) >= recent()) { db.saveLead({ ...x, link: url, detail: 'manual', approx: true, ...locate(x.address, at0) }); l = db.lead(x.id); } }
+    if (!l) return { ...out, stranger: readPermit(text, tables).contacts.length > 0 };
     const d = readPermit(text, tables), people = d.contacts.filter(c => c.phone || c.email || c.name || c.company); if (!people.length || (!b.leadId && !pageKey(url) && !people.some(c => c.name))) return { ...out, match: true };
     const same = (a, c) => companyKey(a.company || a.name) === companyKey(c.company || c.name);
     for (const c of people) if (c.company && !c.phone) { const old = l.contacts.find(a => a.phone && same(a, c)); if (old) c.phone = old.phone; } // the page may leave out a number the report had

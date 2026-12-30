@@ -96,7 +96,7 @@ nav a{flex:1;flex-direction:column;gap:2px;font-size:12px;padding:7px 2px;positi
 @media(min-width:2200px){.lead{padding:22px 28px}.lhead{padding:0 29px}.lead .open{font-size:18.5px}.l-where,.l-who{font-size:16px}#drawer{width:1200px}}
 #banner:empty,#cities:empty{display:none}
 .steps{margin:0;padding-left:22px;display:grid;gap:16px}.steps li>*+*{margin-top:8px}.steps code{padding:9px 12px;border:1px solid var(--line);border-radius:10px;font:inherit;font-weight:600}
-.lead.synced{border-color:#8fd0b0;background:#f6fcf9}
+.lead.synced{border-color:#157a4e;box-shadow:0 0 0 2px #157a4e;background:#f2fbf6}.lead.now{border-color:#0b60df;box-shadow:0 0 0 2px #0b60df}
 .citysync{flex-wrap:wrap;margin:0 0 16px}
 .chip.ok{background:#157a4e;color:#fff;gap:5px}.chip.ok svg{width:13px;height:13px}
 .group-s{display:grid;gap:12px;margin-bottom:32px}.group-s>div>h2{margin-bottom:2px}

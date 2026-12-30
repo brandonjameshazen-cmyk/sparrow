@@ -275,10 +275,19 @@ test('Applicants: a company number is not enough, and one applicant covers the r
   const L = (id, o) => ({ id, no: id, source: mer.id, city: 'Meridian', stage: 'awarded', contacts: [{ role: 'contractor', name: null, company: 'Cedar Ridge Builders LLC', phone: '(208) 555-0100' }], ...o });
   assert.equal(applicantOf(L('a')), null); assert.equal(applicantOf(L('a', { contacts: [{ role: 'applicant', name: 'Cedar Ridge Homes' }] })), null);
   const book = learnPeople([{ role: 'applicant', name: 'Dana Reed', company: null, phone: '(208) 555-0101' }], {}, 'Cedar Ridge Builders'), [x] = fillPeople([L('b')], book); assert.deepEqual([applicantOf(x).name, applicantOf(x).borrowed], ['Dana Reed', true]);
-  assert.deepEqual(govPage(L('C-ADD-2026-0005'), src), { url: 'https://citizenportal.meridiancity.org/CitizenAccess/Cap/GlobalSearchResults.aspx?isNewQuery=yes&QueryText=C-ADD-2026-0005', exact: true });
+  assert.match(govPage(L('C-ADD-2026-0005'), src).url, /citizenportal\.meridiancity\.org.*CapHome\.aspx\?module=Dev-Services/);
   const t = readPermit('Permit Number: RES-1-2026\nStatus: Issued\nContacts', [[{ Type: 'Contractor', Company: 'Oak Homes', 'First Name': '', 'Last Name': '' }, { Type: 'Applicant', Company: 'Oak Homes', 'First Name': 'Lee', 'Last Name': 'Park' }]]);
   assert.deepEqual(t.contacts.map(c => [c.role, c.name, c.company]), [['contractor', null, 'Oak Homes'], ['applicant', 'Lee Park', 'Oak Homes']]);
   assert.equal(readPermit('Contact Type: Applicant\nCompany: Oak Homes\nFirst Name: Lee\nLast Name: Park\nPhone: 208-555-0199').contacts[0].name, 'Lee Park');
   const list = readList({ tables: [[{ Date: us(2), 'Record Number': 'R-NEW-2026-0100', 'Record Type': 'Residential New', Address: '5 Oak St, Meridian ID 83642', Status: 'In Review', link: 'https://citizenportal.meridiancity.org/CitizenAccess/Cap/CapDetail.aspx?capID1=26&capID2=0&capID3=1' }]] }, mer);
   assert.deepEqual(list.map(l => [l.no, l.stage, l.applied]), [['R-NEW-2026-0100', 'upcoming', day(2)]]);
+});
+test('Applicants: read from many page layouts, and never from a sentence about applicants', () => {
+  const who = (t, tb) => { const c = readPermit(t, tb).contacts.find(c => c.role === 'applicant'); return c && [c.name, c.phone]; };
+  const ok = ['Dana Reed', '(208) 555-0101'];
+  for (const t of ['Applicant:\nDana Reed\nCedar Ridge LLC\n12 Oak St\nBoise, ID, 83702\nPrimary Phone:\n208-555-0101\nLicensed Professional:\nSam Hill', 'Applicant Dana Reed\nPhone 208-555-0101\nContractor Oak Homes', 'APPLICANT INFORMATION\nName: Dana Reed\nPhone: (208) 555-0101\nPROPERTY INFORMATION\nParcel 1',
+    'Applicant Name\nDana Reed\nApplicant Phone\n208-555-0101', 'Applicant Name: Dana Reed\nApplicant Phone Number: 2085550101', 'Permit #: 1\nApplicant\nCedar Ridge Homes\nDana Reed\n208.555.0101\nStatus\nIssued', 'Primary Applicant - Dana Reed\n208-555-0101']) assert.deepEqual(who(t), ok, t);
+  assert.equal(who('The applicant must sign here\nApplicant is responsible for all fees'), undefined);
+  assert.equal(readPermit('Contractor: Diamond Heating & Cooling\nPermit #: 204674').contacts.some(c => c.name), false);
+  assert.equal(leadForPage([{ id: 'a', no: 'X-1', address: '973 N Cove Colony Way' }], { url: 'https://portal.iworq.net/EAGLE/permit/600/1', text: 'Permit Address 973 North Cove Colony', hint: 'a' })?.id, 'a');
 });

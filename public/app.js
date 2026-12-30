@@ -108,7 +108,7 @@ function card(l) {
   const act = x.dnc ? '<span class="chip due">Do not contact</span>' : (find || (!p && !e) ? open : '') + (p ? `<a class="btn${big}" href="${tel(p)}" data-reach="call" data-id="${id}">${I.call}Call</a>` : '') + (e && !(find && p) ? `<a class="btn${p ? '' : big}" href="${esc(mailto(l, e))}" data-reach="email" data-id="${id}">${I.mail}Email</a>` : '');
   const who = k && (k.name || k.company), firm = k?.company || all.find(a => a.role === 'contractor' && a.company)?.company, office = p && p !== man && (man || p.company) ? 'Company number' : '';
   const note = man?.borrowed ? ['Applied for their other permits', office].filter(Boolean).join('. ') : man ? office || (p || e ? '' : 'No phone or email listed') : [office, isDown(l) ? 'City site is down right now' : openedId === l.id && !read ? 'Waiting for the permit page' : quiet ? 'This office does not name the applicant' : read ? 'No applicant on the permit' : 'Applicant not found yet'].filter(Boolean).join('. ');
-  return `<article class="card lead${kept.has(l.id) && (p || e) ? ' synced' : ''}"><div class="l-job"><button class="open" data-open="${id}">${esc(titleOf(l))}</button><div class="row">${l.fresh ? '<span class="chip new">New</span>' : ''}${timeChip(l)}<span class="sm mid">${esc(l.tags.slice(0, 2).map(t => WORK[t][0]).join(', '))}</span></div></div>
+  return `<article class="card lead${just === l.id ? ' synced' : openedId === l.id ? ' now' : ''}"><div class="l-job"><button class="open" data-open="${id}">${esc(titleOf(l))}</button><div class="row">${just === l.id ? '<span class="chip ok">Just synced</span>' : openedId === l.id ? '<span class="chip hot">Syncing now</span>' : ''}${l.fresh ? '<span class="chip new">New</span>' : ''}${timeChip(l)}<span class="sm mid">${esc(l.tags.slice(0, 2).map(t => WORK[t][0]).join(', '))}</span></div></div>
   <div class="l-where"><span>${esc(l.address || 'Address not listed')}</span><span class="sm mid">${esc(l.city || '')}${l.city ? ', ' : ''}${l.approx ? 'about ' : ''}${Math.max(1, Math.round(l.dist))} mi</span></div>
   <div class="l-val"><b>${l.value ? money(l.value) : '<span class="mid none">Not listed</span>'}</b><span class="sm mid">${dateLine(l)}</span></div>
   <div class="l-who">${who ? `<b>${esc(who)}</b>` : `<span class="mid">${p || e ? 'Name not listed' : 'No contact yet'}</span>`}${k?.name && firm ? `<span class="sm mid">${esc(firm)}</span>` : ''}${p || e ? `<span class="ph">${esc(p?.phone || e.email)}</span>${p && e ? `<span class="sm mid">${esc(e.email)}</span>` : ''}` : ''}${note ? `<span class="sm mid">${esc(note)}</span>` : ''}</div>
@@ -152,7 +152,7 @@ function cityStrip() {
 function leadsView() {
   const s = S.settings;
   if (!s.place) { main.innerHTML = `<div class="empty" style="margin-top:8vh"><img src="${preview?.logo || 'logo.svg'}" alt=""><h1>Where do you work?</h1><p class="mid">Set your location and how far you'll drive. Sparrow finds the permit offices in that circle and pulls in the jobs.</p><button class="btn main" data-do="area">${I.pin}Set my area</button></div>`; return; }
-  main.innerHTML = `<div class="top"><div class="bar"><h1 class="grow">Leads</h1><button class="btn areabtn" data-do="area">${I.pin}${esc(s.place.name)}, ${s.radius} mi</button><button class="btn main" data-do="scan" id="scanbtn">${I.scan}<span></span></button></div>
+  main.innerHTML = `<div class="top"><div class="bar"><h1 class="grow">Leads</h1><button class="btn areabtn" data-do="area">${I.pin}${esc(s.place.name)}, ${s.radius} mi</button><button class="btn" data-do="scan" id="scanbtn">${I.scan}<span></span></button><button class="btn main" data-do="syncall">${I.sync}Sync all permits</button></div>
   <div id="banner"></div><div id="cities"></div>
   <div class="bar"><label class="search">${I.find}<input id="q" type="search" aria-label="Search permits" placeholder="Search: concrete, demolition, a street, a builder" value="${esc(filters.q)}"></label><button class="btn only-m" data-do="filters">${I.filt}Filters<span id="fcount"></span></button></div>
   <div class="bar"><span id="stages"></span><span class="grow"></span><select id="sort" aria-label="Sort by" style="width:auto">${[['approved', 'Approved first'], ['score', 'Best first'], ['new', 'Newest'], ['value', 'Highest value'], ['near', 'Closest']].map(([k, t]) => `<option value="${k}" ${k === filters.sort ? 'selected' : ''}>${t}</option>`).join('')}</select>${seg('layout', layout, [['list', 'List'], ['map', 'Map']])}</div></div>
@@ -165,10 +165,23 @@ const reach = l => contactsOf(l).some(c => c.phone || c.email), phoneSized = () 
 // A lead is ready when there is a number and the person who applied. A company number alone is not enough.
 const ready1 = l => reach(l) && (!!applicantOf(l) || l.detail === 'done');
 let needIds = [], bareIds = [], wantSync = null, openedId = null; const kept = new Set(); // synced rows stay where they were, so the next one is right below
-const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 5;
+const CITY_ORDER = ['Meridian', 'Eagle', 'Nampa', 'Caldwell', 'Kuna', 'Star', 'Middleton', 'Boise'];
+// The one synced last stands out in green for a minute, or until the next one is synced.
+let just = null, justT = 0;
+function justSynced(id) { just = id; clearTimeout(justT); justT = setTimeout(() => { just = null; if (view() === 'leads') list(); }, 60000); }
+const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 7;
 async function startSync(want) {
   if (preview) return toast('This preview is a snapshot. Sync works on your live site.');
   if (!helperOn()) { wantSync = want; return helperModal(); }
+  if (want.all) { // every city in turn: its new permits first, then the people who applied
+    const near = S.sources.filter(s => !s.off && s.state === 'ID'), rank = s => { const i = CITY_ORDER.indexOf(s.city); return i < 0 ? 99 : i; }, stops = [];
+    for (const s of near.sort((a, b) => rank(a) - rank(b))) {
+      const name = s.city || s.name.replace(/, ID$/, ''); if (s.kind === 'report' && S.coverage.some(c => c.report === s.report)) stops.push({ name, city: s.city });
+      const ids = needIds.filter(id => lead(id)?.source === s.id); if (ids.length && s.search && !isDown({ source: s.id })) stops.push({ name, ids });
+    }
+    if (!stops.length) return toast('Everything is synced');
+    return document.dispatchEvent(new CustomEvent('sparrow-open', { detail: JSON.stringify({ stops }) }));
+  }
   // Everything else waiting in the same city comes along, so the helper can offer the next one.
   const src = want.src || lead(want.leadId)?.source, ids = want.city ? [] : [...(want.leadId ? [want.leadId] : []), ...needIds.filter(id => id !== want.leadId && lead(id)?.source === src)];
   const to = want.src ? await api('POST', 'sync/next', { ids, start: true }) : await api('POST', 'sync/open', want);
@@ -184,7 +197,7 @@ function cityButtons() {
   const b = [...n].map(([id, c]) => [S.sources.find(s => s.id === id), c]).filter(([s]) => s?.search).sort((a, z) => z[1] - a[1]).map(([s, c]) => `<button class="btn" data-syncsrc="${esc(s.id)}">${I.sync}${esc(s.city || s.name.replace(/, ID$/, ''))} <span class="mid">${c.toLocaleString('en-US')}</span></button>`);
   const d = (S.down || []).filter(d => S.all.some(l => d.ids.includes(l.source))).map(d => `<span class="sm mid">${esc(d.name)}'s site is down right now</span>`);
   const r = S.sources.filter(s => s.pdf && S.coverage.some(c => c.report === s.report)).map(s => `<button class="btn" data-city="${esc(s.city)}">${I.sync}${esc(s.city)} reports</button>`);
-  const reports = r.length ? `<div class="row citysync"><b>Get new permits</b>${r.join('')}${S.sources.filter(s => s.apply && S.coverage.some(c => c.report === s.report)).map(s => `<button class="btn" data-city="${esc(s.city)}" data-apply="1">${I.sync}${esc(s.city)} applications</button>`).join('')}</div>` : '';
+  const reports = r.length ? `<div class="row citysync"><b>Get new permits</b>${r.join('')}</div>` : '';
   return reports + (b.length + d.length ? `<div class="row citysync"><b>Find applicants</b>${b.join('')}${d.join('')}</div>` : '');
 }
 const isDown = l => (S.down || []).some(d => d.ids.includes(l.source));
@@ -196,7 +209,7 @@ setInterval(async () => {
 function helperModal() {
   if (phoneSized()) { modal.innerHTML = '<div class="mb"><h2>Sync from a computer</h2><p>Sync needs a small helper that only works in Chrome or Edge on a computer. What you sync there shows up here on your phone too.</p><button class="btn main" data-do="cancel">OK</button></div>'; return modal.showModal(); }
   const old = !!(document.documentElement.dataset.sync || document.documentElement.dataset.helper);
-  modal.innerHTML = `<div class="mb"><h2>${old ? 'Update the Sync helper' : 'Set up Sync, one time'}</h2><p>${old ? 'The new one finds the person who applied in Meridian, Nampa, Caldwell, Eagle, Kuna, Star and Middleton, not only Boise.' : 'City sites only open for people, so you open each permit and this small helper reads it for you. It works in Chrome and Edge on a computer.'}</p>
+  modal.innerHTML = `<div class="mb"><h2>${old ? 'Update the Sync helper' : 'Set up Sync, one time'}</h2><p>${old ? 'The new one can sync every city in one run, and reads the applicant on any permit you open.' : 'City sites only open for people, so you open each permit and this small helper reads it for you. It works in Chrome and Edge on a computer.'}</p>
   <ol class="steps"><li><a class="btn main" href="/api/sync.zip" download="sparrow-sync.zip">Download the helper</a><p>Unzip it. Keep the folder somewhere it can stay.</p></li>
   <li><p>Open a new tab and go to this address:</p><div class="row"><code>chrome://extensions</code><button class="btn" data-do="copyext">Copy</button></div><p>${old ? 'Press <b>Remove</b> on the old Sparrow Sync.' : 'Turn on <b>Developer mode</b> at the top right.'}</p></li>
   <li><p>Press <b>Load unpacked</b> and pick the new <b>sparrow-sync</b> folder.</p></li></ol><p class="say" id="helperstate" role="status">Waiting for the helper. This page notices by itself.</p><button class="btn" data-do="cancel">Close</button></div>`;
@@ -207,11 +220,14 @@ document.addEventListener('sparrow-helper', () => { const p = $('#helperstate');
 document.addEventListener('sparrow-synced', guard(async e => {
   const r = JSON.parse(e.detail); if (r.down) { kept.delete(openedId); openedId = null; await reload(); if (view() === 'leads') list(); return toast(`${r.down}'s permit site is down right now. Sparrow will say when it is back.`); }
   if (r.opened) { openedId = r.opened; kept.add(r.opened); if (view() === 'leads') list(); return; }
+  if (r.allDone) return toast('Every city is done');
   if (r.failed) openedId = null;
   if (r.error) throw new Error(r.error);
   await reload();
-  if (r.saved) { kept.add(r.leadId); if (openedId === r.leadId) openedId = null; }
+  if (r.saved) { justSynced(r.leadId); kept.add(r.leadId); if (openedId === r.leadId) openedId = null; }
   if (view() === 'leads') list(); else if (!main.contains(document.activeElement)) render();
+  if (r.saved && !document.hasFocus()) $('.lead.synced')?.scrollIntoView({ block: 'center' });
+  if (r.added) return toast(`${r.added} new ${r.added === 1 ? 'permit' : 'permits'} added`);
   if (drawer.open && openId === r.leadId && !$('#lnote')?.value) drawLead();
   if (r.list) { if (modal.open) repLine(`${r.list.city}: ${r.list.count} ${r.list.count === 1 ? 'permit' : 'permits'} read, ${r.list.added} new.`); toast(`${r.list.city}: ${r.list.added} new ${r.list.added === 1 ? 'permit' : 'permits'} added`); }
   else if (r.saved) { const l = lead(r.leadId), c = l && bestContact(l); toast(r.reach ? `Synced ${(c && applicantOf(l)?.name) || c?.name || c?.company || 'the contact'}${c?.phone ? `, ${c.phone}` : ''}` : 'Synced, but this permit shows no phone or email'); }
@@ -446,7 +462,7 @@ function csv() {
 }
 
 const DO = {
-  area: areaModal, helper: () => { modal.close(); wantSync = null; helperModal(); }, resync: async () => { modal.close(); if (wantSync) await startSync(wantSync); }, copyext: async () => { await navigator.clipboard.writeText('chrome://extensions'); toast('Copied. Paste it in a new tab.'); }, cancel: () => modal.close(), copyask: async () => { const t = $('#asktext'); t.select(); await navigator.clipboard.writeText(t.value); toast('Copied. Paste it into an email or the city form.'); }, close: () => drawer.close(), csv, more: () => { shown += 40; list(); }, moreWait: () => { shownWait += 40; list(); }, moreBare: () => { shownBare += 24; list(); },
+  syncall: () => startSync({ all: true }), area: areaModal, helper: () => { modal.close(); wantSync = null; helperModal(); }, resync: async () => { modal.close(); if (wantSync) await startSync(wantSync); }, copyext: async () => { await navigator.clipboard.writeText('chrome://extensions'); toast('Copied. Paste it in a new tab.'); }, cancel: () => modal.close(), copyask: async () => { const t = $('#asktext'); t.select(); await navigator.clipboard.writeText(t.value); toast('Copied. Paste it into an email or the city form.'); }, close: () => drawer.close(), csv, more: () => { shown += 40; list(); }, moreWait: () => { shownWait += 40; list(); }, moreBare: () => { shownBare += 24; list(); },
   scan: async () => { S.scan = (await api('POST', 'scan', {})).scan; view() === 'leads' ? list() : render(); watch(); },
   seen: async () => { await api('POST', 'seen', {}); S.seenAt = Date.now(); filters.fresh = false; hydrate(S); render(); },
   fresh: () => { filters = filters.fresh ? { ...filters, fresh: false } : { ...F0, stage: 'all', done: 'all', fresh: true }; render(); },
@@ -490,7 +506,7 @@ document.addEventListener('click', guard(async e => {
   if (d.arad) { area.radius = +d.arad; $$('[data-arad]').forEach(x => x.setAttribute('aria-pressed', x === t)); return drawArea(); }
   if ('sync' in d) { if (modal.open) modal.close(); return await startSync({ leadId: d.sync }); }
   if (d.syncsrc) return await startSync({ src: d.syncsrc });
-  if (d.city) return await startSync({ city: d.city, ...(d.apply && { apply: true }) });
+  if (d.city) return await startSync({ city: d.city });
   if (d.ask) { if (modal.open) modal.close(); return askCity(d.ask); }
   if (d.report) return reportModal(d.report);
   if (d.pick) return pick(JSON.parse(d.pick));
