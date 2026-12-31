@@ -146,7 +146,7 @@ export function fillPhones(leads, saved = {}) {
 
 export const contactsOf = lead => (lead.contacts || []).filter((c, i, all) => (c.name || c.company || c.phone || c.email)
   && !all.slice(0, i).some(x => x.phone === c.phone && (x.email || null) === (c.email || null) && (x.name || '').toLowerCase() === (c.name || '').toLowerCase()));
-const HUMAN = /^\p{L}[\p{L}.'’-]*(?:,? [\p{L}.'’-]+){1,4}$/iu, FIRM = /\b(llc|inc|corp|co|company|ltd|homes?|construction|builders?|contract(ors?|ing)|services?|group|roofing|design|electric(al)?|plumbing|properties|development|church|city|county|trust|partners|architects?|owner|determined)\b/i;
+const HUMAN = /^\p{L}[\p{L}.'’-]*(?:,? [\p{L}.'’-]+){1,4}$/iu, FIRM = /\b(llc|inc|corp|co|company|ltd|homes?|construction|builders?|contract(ors?|ing)|services?|group|roofing|excavation|concrete|steel|mechanical|heating|cooling|hvac|air|water|signs?|solar|industries|trucking|structures|constructio|constructi?|dirtworks|unlimited|dba|design|electric(al)?|plumbing|properties|development|church|city|county|trust|partners|architects?|owner|determined)\b/i;
 export const isPerson = c => !!c.name && HUMAN.test(c.name.trim()) && !FIRM.test(c.name);
 /** The person who applied. Once the permit's own page has been read, any person it names other than the owner will do. */
 export function applicantOf(l) {

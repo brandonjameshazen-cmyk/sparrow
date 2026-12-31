@@ -90,10 +90,18 @@ Meridian's permit reports print the contractor's phone. Those files are open for
 
 ## Applicants
 
-A lead counts as found when Sparrow has a number and the name of the person who applied. A company number alone keeps it in the lower list. City reports and the Canyon County map name only the contractor, so the applicant comes from the permit's own page, which the person opens: Meridian, Eagle, Kuna and Star from the city's own permit search, which also gives each permit's address, and Nampa and Caldwell from a search with the number filled in. `Sync all permits` goes through the cities in turn, new permits first and then applicants, one page per press. An applicant is then shown on the same company's other permits, marked as coming from another permit. Canyon County does not publish applicants.
+A lead counts as found when Sparrow has a number and the name of the person who applied. A company number alone does not count as found. City reports and the Canyon County map name only the contractor, so the applicant comes from the permit's own page, which the person opens: Meridian, Eagle, Kuna and Star from the city's own permit search, which also gives each permit's address, and Nampa and Caldwell from a search with the number filled in. `Sync all permits` goes through the cities in turn, new permits first and then applicants, one page per press. An applicant is then shown on the same company's other permits, marked as coming from another permit. Canyon County does not publish applicants.
 
 The helper reads a permit page however it was reached: from Sync, from a city's own list, or opened by hand on a covered city site. Other pages on those sites are left alone, and form boxes a person can type in are never read. When a page gives no applicant, the button in the corner says so and can copy the page's words, so its layout can be added to `lib/sync.js`.
 
 Caldwell's newest reports are printed as drawn shapes with no text in them. `lib/outline.js` reads those by comparing each shape with the examples in `data/letters.txt`. Report pages that programs may open are listed as `watch` in `data/portals.json`, with `links` for the files to read and `only` for the permit types to keep.
 
 Each Treasure Valley city has one page that Sync opens, set as `site` in `data/portals.json`. `sheet` marks the cities that publish reports (Meridian, Nampa, Caldwell, Kuna, Garden City): Sync opens the report page and never a separate permit portal, and the row shows what the report lists.
+
+## Cities and new sites
+
+`Sync` always opens the page listed as `site` for a city in `data/portals.json`. Permits that came from the Canyon County map open their city's own page, and never the county map.
+
+A site can be added two ways: in Settings, or by opening it in Chrome and pressing the Sparrow button in the toolbar. The helper looks at the page and decides whether it is a list of reports to download (PDF or CSV) or a search to go through. It then remembers the city, and pages with reports are checked again every day where the site allows it. This is pattern matching, so an unusual page can still need its own reader.
+
+Leads are one list, newest first. City, contact, date, approval and type of work narrow it down.

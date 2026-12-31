@@ -67,7 +67,7 @@ async function sendPdf(tab, job) {
   await result(tab, r);
 }
 // A permit report opened on one of the covered city sites, from anywhere.
-const CITY_PDF = /^https:\/\/([\w-]+\.)*(meridiancity\.org|cityofnampa\.us|cityofcaldwell\.org)\/.*(permit|report|weekly|monthly|bldg)[^?#]*\.pdf/i;
+const CITY_PDF = /^https:\/\/([\w-]+\.)*(meridiancity\.org|cityofnampa\.us|cityofcaldwell\.org|kunacity\.id\.gov)\/(.*(permit|report|weekly|monthly|bldg)[^?#]*\.pdf|DocumentCenter\/View\/\d+\/[^?#]*(permit|report|bpr))/i;
 const isPdf = async tab => (await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => document.contentType }).then(r => r[0]?.result, () => null) || (/\.pdf($|[?#])/i.test(tab.url) ? 'application/pdf' : '')) === 'application/pdf';
 
 chrome.runtime.onMessage.addListener((m, { tab }, reply) => {
@@ -76,11 +76,14 @@ chrome.runtime.onMessage.addListener((m, { tab }, reply) => {
     if (m.do === 'city') return advance(tab);
     if (m.do === 'open') { if (!tab.url.startsWith(SPARROW + '/') || !/^https:\/\//.test(m.url)) return {}; await S.set({ queue: { ids: m.ids || [], seen: [] } }); await open(m, tab); return {}; }
     if (m.do === 'next') return next(tab);
-    if (m.do === 'reports') { const r = await call('sync/reports', { page: tab.url, city: (await jobOf(tab))?.city, files: m.files, load: m.load, since: m.since }); if (r.list) await result(tab, r); return r; }
+    if (m.do === 'reports') { const r = await call('sync/reports', { page: tab.url, city: (await jobOf(tab))?.city, files: m.files, load: m.load, since: m.since, again: m.again }); if (r.list) await result(tab, r); return r; }
     // A report the person asked for on a city page, read there and passed on.
     if (m.do === 'pdf') { const b = Uint8Array.from(atob(m.data), c => c.charCodeAt(0)), x = await call(`report?name=${encodeURIComponent(m.name)}&url=${encodeURIComponent(m.url)}&city=${encodeURIComponent(m.city)}`, b, 'application/pdf'), r = x.error ? x : { list: x }; await result(tab, r); return r; }
+    if (m.do === 'site') { // the toolbar button on any city's page
+      const r = await call('sync/site', { url: tab.url, title: tab.title, files: m.files, kind: m.kind, add: m.add }); const had = await jobOf(tab); if (r.city && (r.learned || !had?.leadId)) { await S.set({ [key(tab.id)]: { city: r.city, pdf: r.pdf } }); await tell({ learned: r.learned ? r.city : null }); } return r;
+    }
     if (m.do === 'job') return { job: await jobOf(tab), then: later((await S.get('queue')).queue) };
-    if (m.do === 'capture') { const job = await jobOf(tab), { queue } = await S.get('queue'), r = await call('sync/capture', { ...m.page, leadId: job?.leadId, city: job?.city, src: job?.src, ...(queue?.ids.length && !job?.city && { ids: queue.ids, skip: queue.seen }) }); if (r.fresh?.length && queue) { queue.ids.push(...r.fresh); await S.set({ queue }); await tell({ added: r.fresh.length }); } await result(tab, r); return r; }
+    if (m.do === 'capture') { const job = await jobOf(tab), { queue } = await S.get('queue'), r = await call('sync/capture', { ...m.page, leadId: job?.leadId, city: job?.city, src: job?.src, ...(queue && (queue.ids.length || job?.city) && { ids: queue.ids, skip: queue.seen }) }); if (r.fresh?.length && queue) { queue.ids.push(...r.fresh); await S.set({ queue }); if (!r.list) await tell({ added: r.fresh.length }); } await result(tab, r); return r; }
     return {};
   })().then(reply, () => reply({}));
   return true;

@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { DAY, SERVICES, PIPELINE, OUTCOMES, applyActivity, groupJobs, miles, applicantOf, isPerson, fillPeople, learnPeople, fillPhones, companyKey, companyKeys, learnPhones } from './public/core.js';
 import { openDb } from './lib/db.js';
 import { makeScanner, EVERY } from './lib/scan.js';
-import { searchPlaces, nearestPlace, coverage, locate } from './lib/places.js';
+import { citiesNear, coverage, findCity, locate, nearestPlace, searchPlaces } from './lib/places.js';
 import { sourceFromUrl, builtins } from './lib/sources.js';
 import { phone, email, toNumber } from './lib/normalize.js';
 import { parseDetail } from './lib/accela.js';
 import { readReport } from './lib/reports.js';
 import { get } from './lib/net.js';
 import { downHosts, hostOf, isDown, isErrorPage, isFailedPage, recheck, sawDown } from './lib/up.js';
+import { readFeed } from './lib/feeds.js';
 import { applyBook, pageLead, govPage, leadForPage, linksOnPage, pageKey, readList, readPermit, reportMonth } from './lib/sync.js';
 import { zip } from './lib/zip.js';
 
@@ -33,7 +34,7 @@ const settings = () => { const { every, ...s } = { ...DEFAULTS, ...db.get('setti
 const scanner = makeScanner(db, settings);
 for (const b of builtins()) { const was = db.sources().find(s => s.id === b.id); if (was || b.kind === 'report') db.putSource({ ...was, ...b }); } // keeps what was learned, refreshes the rest
 { const b = db.get('book'); if (b) db.set('book', Object.fromEntries(Object.entries(b).map(([k, v]) => [companyKey(k), v]))); }
-if (db.get('filesFor') !== 2) { db.set('files', {}); db.set('filesFor', 2); } // reports an older version could not read get another try
+if (db.get('filesFor') !== 3) { if (db.get('filesFor') !== 2) db.set('files', {}); for (const s of db.sources()) if (s.feed === 'kuna') db.putSource({ ...s, read: [] }); db.set('filesFor', 3); } // reports an older version could not read get another try
 let secret = db.get('secret'); if (!secret) db.set('secret', secret = randomBytes(32).toString('hex'));
 const token = () => createHmac('sha256', secret).update(createHash('sha256').update(PASSWORD).digest()).digest('hex');
 const same = (a, b) => { const h = x => createHash('sha256').update(String(x)).digest(); return timingSafeEqual(h(a), h(b)); };
@@ -56,9 +57,9 @@ function keepLeads(id, leads) {
 const fileKey = u => { try { return decodeURIComponent(new URL(u).pathname).toLowerCase(); } catch { return ''; } };
 const gotFile = u => { const k = fileKey(u); if (k) db.set('files', { ...db.get('files', {}), [k]: Date.now() }); };
 /** Reads the reports a city leaves open for download. Each one is only ever read once. */
-async function loadReports(src, urls, max = src.batch || 40) {
+async function loadReports(src, urls, max = src.batch || 40, again = false) {
   const out = { city: src.city, files: 0, count: 0, added: 0, failed: 0 }, have = db.get('files', {});
-  for (const u of urls.filter(u => !have[fileKey(u)]).slice(0, max)) {
+  for (const u of urls.filter(u => again || !have[fileKey(u)]).slice(0, max)) {
     let bytes; try { ({ bytes } = await get(u, { raw: true, max: 30e6, gap: src.pace || 800, tries: 1 })); } catch (e) { out.failed++; if (/answered (403|429)/.test(e.message) || e.blocked) break; continue; } // told to stop, so stop until next time
     try { const r = await importReport(bytes, { name: u, city: src.city }); out.files++; out.count += r.count; out.added += r.added; } catch { out.failed++; } // a file that is not a permit list
     gotFile(u);
@@ -68,11 +69,21 @@ async function loadReports(src, urls, max = src.batch || 40) {
 /** The day a report runs up to, from its name. */
 const fileDay = f => { const t = `${f.name} ${f.url}`, d = [...t.matchAll(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d\d)/g)].at(-1); return d ? `${d[3]}-${d[1].padStart(2, '0')}-${d[2].padStart(2, '0')}` : reportMonth(t) || ''; };
 /** Cities whose report page programs may open: every report of the last six months is read, each one once, without anyone pressing anything. */
+const isReport = f => { const p = decodeURI(new URL(f.url).pathname), t = `${f.name} ${p.split('/').pop()}`; return /\.(pdf|csv)$|DocumentCenter\/View\//i.test(p) && /report|permit/i.test(t) && !/applic|checklist|fee|form\b|handout|guide|instruct|submittal|inspection|agenda|minutes/i.test(t); };
+/** A city Sparrow has not seen before. It is remembered by how its page works: a list of files to download, or a search to go through. */
+function learnSite(b) {
+  const u = new URL(str(b.url, 600)); if (u.protocol !== 'https:') throw bad('The address has to start with https://');
+  const [name, st] = str(b.city).split(/,\s*/), c = findCity(name || '', st || settings().place.name.match(/, ([A-Z]{2})/)?.[1] || 'ID'); if (!c) throw bad('Type the city and state, like Emmett, ID');
+  if (db.sources().some(s => s.city === c.city && s.state === c.state && !s.custom && s.kind !== 'arcgis')) throw bad(`${c.city} is already set up`);
+  const files = (Array.isArray(b.files) ? b.files : []).slice(0, 400).map(f => ({ url: str(f?.url, 1000), name: str(f?.name) })).filter(f => /^https:/.test(f.url)), list = b.kind ? b.kind === 'files' : files.length > 0, key = `site-${c.city}-${c.state}`.toLowerCase().replace(/[^a-z-]/g, '-');
+  const s = { kind: 'report', report: key, id: key, name: `${c.city} permits`, city: c.city, state: c.state, lat: +c.lat.toFixed(4), lng: +c.lng.toFixed(4), site: u.href, search: u.href, home: u.href, hosts: [...new Set([u.host, ...files.map(f => hostOf(f.url))])].slice(0, 6), custom: true, ...(list && { pdf: true, sheet: true, open: true, days: 123, watch: u.href }) };
+  db.putSource(s); if (list && process.env.SPARROW_ALLOW_LOCAL !== '1') (watching || Promise.resolve()).then(() => readKnown()).catch(() => {}); return s;
+}
 async function watchReports(s) {
-  const { text, url } = await get(s.watch, { gap: 800 }), links = new RegExp(s.links, 'i'), since = recent(), found = new Map();
+  const { text, url } = await get(s.watch, { gap: 800 }), links = s.links && new RegExp(s.links, 'i'), since = recent(), found = new Map();
   for (const m of text.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
-    let u; try { u = new URL(m[1].replaceAll('&amp;', '&'), url); } catch { continue; } if (u.protocol !== 'https:' || !links.test(decodeURI(u.pathname))) continue;
-    const f = { url: u.href, name: m[2].replace(/<[^>]+>|&\w+;/g, ' ').replace(/\s+/g, ' ').trim() }, at = fileDay(f); if (at >= since) found.set(u.href, at);
+    let u; try { u = new URL(m[1].replaceAll('&amp;', '&'), url); } catch { continue; } if (u.protocol !== 'https:' || (links && !links.test(decodeURI(u.pathname)))) continue;
+    const f = { url: u.href, name: m[2].replace(/<[^>]+>|&\w+;/g, ' ').replace(/\s+/g, ' ').trim() }, at = fileDay(f); if (!links && !(s.hosts.some(h => u.host === h) && isReport(f))) continue; if (at >= since) found.set(u.href, at);
   }
   if (!found.size) throw new Error(`${s.city} changed its report page`);
   const r = await loadReports(s, [...found].sort((a, b) => b[1].localeCompare(a[1])).map(f => f[0])), have = db.get('files', {}); r.behind = [...found.keys()].filter(u => !have[fileKey(u)]).length;
@@ -87,10 +98,10 @@ function readKnown() { return watching ||= (async () => {
     if (r?.files || err) console.log(err ? `${x.city}: ${err}` : `${x.city}: ${r.files} reports read, ${r.added} new permits`);
   }
 })().finally(() => { watching = null; }); }
-async function importReport(bytes, hint) { const r = await readReport(bytes, db.sources(), hint); return keepLeads(r.src.id, r.leads); }
+async function importReport(bytes, hint) { const f = db.sources().find(s => s.kind === 'feed' && s.pdf && s.city === hint.city); if (f) { const r = await readFeed(bytes, f); return keepLeads(f.id, r.leads); }  const r = await readReport(bytes, db.sources(), hint); return keepLeads(r.src.id, r.leads); }
 
 // ---------- syncing contacts from pages the person opens ----------
-const cityFor = (host, name) => { const all = db.sources().filter(s => s.kind === 'report'); return all.find(s => s.city === name) || all.find(s => s.hosts?.some(h => host === h || host.endsWith('.' + h))); };
+const cityFor = (host, name) => { const all = db.sources().filter(s => s.kind === 'report' || (s.pdf && s.sheet)); return all.find(s => s.city === name) || all.find(s => s.hosts?.some(h => host === h || host.endsWith('.' + h))); };
 /** The cities whose permit site is not answering right now. */
 const downNow = () => { const h = downHosts(); return h.map(host => { const at = db.sources().filter(s => hostOf(s.search || s.base) === host); return { host, name: at.find(s => s.city)?.city || at[0]?.name.replace(/, ID$/, '') || host, ids: at.map(s => s.id) }; }); };
 const downName = url => downNow().find(d => d.host === hostOf(url))?.name;
@@ -99,7 +110,7 @@ function waiting(ids, skip = []) {
   const all = db.sources(), no = new Set(skip), crm = db.crm(), people = db.get('people', {}), exact = [], rest = [], groups = new Map();
   for (const id of (Array.isArray(ids) ? ids : []).slice(0, 3000)) {
     const l = db.lead(str(id)); if (!l || l.detail === 'done' || crm[l.id]?.dnc || (applicantOf(l) && l.contacts.some(c => c.phone || c.email))) continue;
-    const g = govPage(l, all); if (!g || g.noPhones || g.sheet) continue;
+    const g = govPage(l, all); if (!g || g.noPhones || g.sheet || g.cross) continue;
     // One applicant fills in every permit of the same company, so each company comes up once before any comes up twice.
     const ks = l.contacts.flatMap(c => companyKeys(c.company)); if (ks.some(k => Object.hasOwn(people, k))) continue;
     const k = ks[0] || l.id, x = groups.get(k) || { n: 0, all: [] }; groups.set(k, x); x.n++; if (no.has(l.id)) x.tried = 1; else x.all.push({ l, g, x });
@@ -114,6 +125,7 @@ const sync = {
     if (b.city) { const s = cityFor('', str(b.city)); if (!s) throw bad('That city is not set up'); const site = s.site; return await isDown(site) ? { down: s.city } : { url: site, city: s.city, pdf: !!s.pdf }; }
     const l = needLead(b.leadId), g = govPage(l, db.sources()); if (!g) throw bad('No government page is known for this one');
     if (await isDown(g.url)) return { down: downName(g.url) };
+    if (g.cross) return { url: g.url, exact: true, ...((g.pdf || !g.sheet) && { city: g.city, pdf: g.pdf }), sheet: g.city };
     if (g.sheet) { // everything the report says about this permit is already here, so the row is finished; the page offers any report not read yet
       if (g.own && l.detail !== 'done') { const { firstSeen, moved, ...lead } = l; db.saveLead({ ...lead, detail: 'done' }); }
       return { url: g.url, exact: true, ...(g.pdf && { city: g.city, pdf: true }), sheet: g.city, doneId: g.own ? l.id : null };
@@ -131,20 +143,29 @@ const sync = {
   'POST /api/sync/reports': async b => {
     const src = cityFor(hostOf(str(b.page, 2000)), b.city && str(b.city)), list = (Array.isArray(b.files) ? b.files : []).slice(0, 400).map(f => ({ url: str(f?.url, 1000), name: str(f?.name) })).filter(f => /^https:/.test(f.url) && src?.hosts?.some(h => hostOf(f.url) === h || hostOf(f.url).endsWith('.' + h)));
     if (!src?.pdf || !list.length) return { fresh: [] };
-    const have = db.get('files', {}), fresh = list.filter(f => !have[fileKey(f.url)]).map((f, i) => ({ ...f, i, at: fileDay(f) })).sort((a, z) => z.at.localeCompare(a.at) || a.i - z.i).slice(0, src.open ? 60 : 12);
-    if (!b.load || !src.open) return { city: src.city, open: !!src.open, fresh: fresh.map(f => ({ url: f.url, name: f.name, at: f.at })), had: list.filter(f => have[fileKey(f.url)]).map(f => f.url) };
-    const want = b.since ? fresh.filter(f => f.at >= str(b.since, 10)) : fresh, r = await loadReports(src, want.map(f => f.url), 8), have2 = db.get('files', {}); return { ...r, left: want.filter(f => !have2[fileKey(f.url)]).length, list: r };
+    const have = db.get('files', {}), had = u => !!have[fileKey(u)] || !!src.read?.includes(u.match(/\/View\/(\d+)/i)?.[1]), first = src.days ? new Date(Date.now() - src.days * DAY).toISOString().slice(0, 10) : '';
+    const dated = list.map((f, i) => ({ ...f, i, at: fileDay(f) })).filter(f => f.at >= first).sort((a, z) => z.at.localeCompare(a.at) || a.i - z.i), fresh = dated.filter(f => !had(f.url)).slice(0, src.open ? 60 : 12), out = f => ({ url: f.url, name: f.name, at: f.at });
+    if (!b.load || !src.open) return { city: src.city, open: !!src.open, days: src.days, fresh: fresh.map(out), again: src.days && src.open ? dated.map(out) : [], had: list.filter(f => had(f.url)).map(f => f.url) };
+    // `again` is a report the person clicked or asked for by name, so it is read even when it was read before.
+    const want = b.again ? list : b.since ? fresh.filter(f => f.at >= str(b.since, 10)) : fresh, r = await loadReports(src, want.map(f => f.url), 8, b.again === true), have2 = db.get('files', {}); return { ...r, left: want.filter(f => !have2[fileKey(f.url)]).length, list: r };
+  },
+  // The page behind the toolbar button: a city Sparrow knows, or a new one it can learn.
+  'POST /api/sync/site': async b => {
+    const url = str(b.url, 600), known = cityFor(hostOf(url)); if (b.add) { const s = learnSite({ ...b, city: str(b.add) }); return { city: s.city, pdf: !!s.pdf, learned: true }; }
+    if (known) return { city: known.city, pdf: !!known.pdf }; if (db.sources().some(s => hostOf(s.search || s.base) === hostOf(url))) return { known: true };
+    const p = settings().place, flat = s => s.toLowerCase().replace(/[^a-z]/g, ''), t = flat(`${str(b.title)} ${hostOf(url)}`), have = new Set(db.sources().map(s => s.city));
+    return { fresh: true, guess: citiesNear(p.lat, p.lng, 100).filter(c => !have.has(c.city) && c.city.length > 3 && t.includes(flat(c.city))).slice(0, 2).map(c => `${c.city}, ${c.state}`) };
   },
   'POST /api/sync/recheck': async () => { await recheck(); return { down: downNow() }; },
   // The page now on the person's screen. Anything that does not match a permit here is ignored.
   'POST /api/sync/capture': async b => {
-    const r = await capture(b); if (!Array.isArray(b.ids)) return r;
+    const r = await capture(b); if (!Array.isArray(b.ids) || (r.list && !r.fresh?.length)) return r;
     if (r.fresh) b.ids = [...b.ids, ...r.fresh];
     const w = waiting(b.ids, [...(b.skip || []), r.leadId || b.leadId]); return { ...r, exact: w.exact.length, left: w.exact.length + w.rest.length };
   },
 };
 /** Addresses that belong to one permit, not to a list. */
-const ownPage = u => /\/permit\/\d+\/\d+|#\/permit\/|[?&](permit|record|case)_?id=/i.test(u);
+const ownPage = u => /\/permits?\/\d+\/\d+|#\/permit\/|[?&](permit|record|case)_?id=/i.test(u);
 const onSite = (l, url, all) => { const h = hostOf(url); return hostOf(govPage(l, all)?.url) === h || !!all.find(s => s.id === l.source)?.hosts?.some(x => h === x || h.endsWith('.' + x)); };
 async function capture(b) {
     const url = str(b.url, 2000), text = String(b.text || '').slice(0, 400000), tables = Array.isArray(b.tables) ? b.tables : [], out = { linked: 0 };
@@ -153,7 +174,7 @@ async function capture(b) {
     const all = db.sources(), src = cityFor(hostOf(url), b.city && str(b.city)), since = db.leads(new Date(Date.now() - 180 * DAY).toISOString().slice(0, 10));
     if (b.city && src) { const got = readList({ tables, text }, src).map(l => ({ ...l, approx: true, ...locate(l.address, src) })); 
       // One permit that names a person is the permit's own page, not a list, so it goes on to be read in full.
-      const one = got.length === 1 && readPermit(text, tables).contacts.some(isPerson); if (got.length) { const list = keepLeads(src.id, got); if (!one) return { ...out, list }; b = { ...b, leadId: got[0].id }; since.push(...[db.lead(got[0].id)].filter(Boolean)); } }
+      const one = got.length === 1 && readPermit(text, tables).contacts.some(isPerson); if (got.length) { const list = keepLeads(src.id, got); if (!one) return { ...out, list, ...(!src.sheet && { fresh: got.filter(l => pageKey(l.link) || ownPage(l.link || '')).map(l => l.id) }) }; b = { ...b, leadId: got[0].id }; since.push(...[db.lead(got[0].id)].filter(Boolean)); } }
     // Searching a city by date also shows permits that are not in any report yet, so those are added on the way.
     const list0 = !b.city && all.find(s => s.id === b.src && s.kind === 'report' && hostOf(s.search) === hostOf(url));
     if (list0 && !pageKey(url) && !ownPage(url)) { const got = readList({ tables, text }, list0).map(l => ({ ...l, approx: true, ...locate(l.address, list0) })); if (got.length > 1) { const had = new Set(got.filter(l => db.lead(l.id)).map(l => l.id)); keepLeads(list0.id, got); out.fresh = got.filter(l => !had.has(l.id) && db.lead(l.id)).map(l => l.id); } }
@@ -164,8 +185,8 @@ async function capture(b) {
     const at0 = src || all.find(s => s.search && hostOf(s.search) === hostOf(url)), near = b.leadId ? since : since.filter(l => onSite(l, url, all));
     let l = leadForPage(near, { url, text, hint: b.leadId }) || (b.leadId && leadForPage(since.filter(l => onSite(l, url, all)), { url, text }));
     // A permit you opened yourself that Sparrow did not have yet.
-    if (!l && at0 && readPermit(text, tables).contacts.some(isPerson)) { const x = pageLead(text, at0); if (x && (x.issued || x.applied) >= recent()) { db.saveLead({ ...x, link: url, detail: 'manual', approx: true, ...locate(x.address, at0) }); l = db.lead(x.id); } }
-    if (!l) return { ...out, stranger: readPermit(text, tables).contacts.length > 0 };
+    if (!l && at0 && readPermit(text, tables).contacts.some(c => isPerson(c) || (ownPage(url) && c.company))) { const x = pageLead(text, at0); if (x && (x.issued || x.applied) < recent()) out.old = true; else if (x) { db.saveLead({ ...x, link: url, detail: 'manual', approx: true, ...locate(x.address, at0) }); l = db.lead(x.id); } }
+    if (!l) return { ...out, own: ownPage(url), stranger: readPermit(text, tables).contacts.length > 0 };
     const d = readPermit(text, tables), people = d.contacts.filter(c => c.phone || c.email || c.name || c.company); if (!people.length || (!b.leadId && !pageKey(url) && !people.some(c => c.name))) return { ...out, match: true };
     const same = (a, c) => companyKey(a.company || a.name) === companyKey(c.company || c.name);
     for (const c of people) if (c.company && !c.phone) { const old = l.contacts.find(a => a.phone && same(a, c)); if (old) c.phone = old.phone; } // the page may leave out a number the report had
@@ -181,7 +202,7 @@ async function capture(b) {
 function helper(req) {
   const h = String(req.headers.host || ''); if (!/^[a-z0-9.-]+(:\d+)?$/i.test(h)) throw bad('Open Sparrow by its web address first');
   const site = `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${h}`, dir = join(ROOT, 'extension'), read = f => readFileSync(join(dir, f), 'utf8');
-  const cities = [...new Set([...builtins().filter(s => s.kind === 'accela').map(s => new URL(s.base).host), ...builtins().flatMap(s => s.hosts || [])])].map(c => `https://${c.split('.').length > 2 && !/\.gov$/.test(c) ? c : '*.' + c}/*`).concat('https://*.iworq.net/*', 'https://maps.canyoncounty.id.gov/*');
+  const cities = [...new Set([...builtins().filter(s => s.kind === 'accela').map(s => new URL(s.base).host), ...db.sources().flatMap(s => s.hosts || [])])].map(c => `https://${c.split('.').length > 2 && !/\.gov$/.test(c) ? c : '*.' + c}/*`).concat('https://*.iworq.net/*', 'https://maps.canyoncounty.id.gov/*');
   const m = JSON.parse(read('manifest.json').replaceAll('SPARROW', site)), fill = a => a.flatMap(x => x === 'CITIES' ? cities : [x]);
   m.host_permissions = fill(m.host_permissions); for (const c of m.content_scripts) c.matches = fill(c.matches);
   return zip([['manifest.json', JSON.stringify(m, null, 2)], ['config.js', `const SPARROW = ${JSON.stringify(site)};\n`], ...['background.js', 'page.js', 'site.js'].map(f => [f, read(f)]), ['icon.png', readFileSync(join(PUB, 'icons/192.png'))]].map(([n, d]) => [`sparrow-sync/${n}`, d]));
@@ -238,7 +259,7 @@ const api = {
     const { bytes } = await get(str(b.url, 600), { raw: true, max: 30e6 });
     return importReport(bytes, { name: b.url, city: b.city || cityFor(hostOf(b.url))?.city });
   },
-  'POST /api/sources': async b => { const s = await sourceFromUrl(str(b.url, 600), settings().place); if (b.name) s.name = str(b.name, 80); db.putSource(s); return s; },
+  'POST /api/sources': async b => { let s; try { s = await sourceFromUrl(str(b.url, 600), settings().place); } catch (e) { if (!b.city || !/^https:/.test(str(b.url))) throw e; return learnSite(b); } if (b.name) s.name = str(b.name, 80); db.putSource(s); return s; },
   'PATCH /api/sources': b => { const s = db.sources().find(x => x.id === b.id); if (!s) throw bad('Not found', 404); s.off = !!b.off; db.putSource(s); return s; },
   'DELETE /api/sources': b => { const s = db.sources().find(x => x.id === b.id); if (!s?.custom) throw bad('Only portals you added can be removed. Switch this one off instead.'); db.delSource(b.id); return {}; },
 };

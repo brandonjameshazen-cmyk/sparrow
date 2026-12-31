@@ -15,9 +15,9 @@ async function api(method, path, body) {
 }
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('sparrow.' + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('sparrow.' + k, JSON.stringify(v)); } catch { /* private window */ } } };
 
-const F0 = { q: '', stage: 'all', work: [], prop: '', min: 0, days: 0, has: '', city: '', done: 'new', fresh: false, sort: 'approved' };
-let S, filters = { ...F0, ...store.get('filters', {}) }, layout = 'list', shown = 12, shownWait = 12, shownBare = 12, outTab = 'all', outView = 'table', openId = null, poll;
-if (!store.get('approvedFirst', false)) { filters.sort = 'approved'; store.set('approvedFirst', true); } // approved jobs lead the list; any other order can still be picked
+const F0 = { q: '', stage: 'all', work: [], prop: '', min: 0, days: 0, has: '', city: '', done: 'new', fresh: false, sort: 'new' };
+let S, filters = { ...F0, ...store.get('filters', {}) }, layout = 'list', shown = 25, outTab = 'all', outView = 'table', openId = null, poll;
+if (!store.get('oneList', false)) { filters = { ...filters, sort: 'new', stage: 'all', has: '' }; store.set('oneList', true); } // one list, newest permits first
 
 const icon = p => `<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
 const I = {
@@ -44,6 +44,7 @@ const niceDay = s => { const [y, m, d] = s.split('-'), t = new Date(y, m - 1, d)
 const touched = c => c.status !== 'new' || c.lastContact, justOk = l => { const c = crm(l.id); return touched(c) && !c.dnc && !['won', 'lost'].includes(c.status) && l.stage === 'awarded' && (l.moved || 0) > (c.lastContact || 0); }, dueCount = () => S.all.filter(l => { const c = crm(l.id); return justOk(l) || c.followUp && c.followUp <= today() && !c.dnc; }).length;
 async function reload() { hydrate(await api('GET', 'state')); nav(); }
 
+const HAS = { who: ['Applicant named', (c, l) => !!applicantOf(l)], phone: ['Has phone', c => c.some(x => x.phone)], email: ['Has email', c => c.some(x => x.email)], both: ['Has phone and email', c => c.some(x => x.phone) && c.some(x => x.email)], any: ['Has phone or email', c => c.some(x => x.phone || x.email)], none: ['No phone or email', c => !c.some(x => x.phone || x.email)] };
 function match(l, f, skipStage) {
   const c = crm(l.id);
   if (l.stage === 'closed' || c.hidden) return false;
@@ -57,7 +58,7 @@ function match(l, f, skipStage) {
   if (f.min && !(l.value >= f.min)) return false;
   if (f.city && l.city !== f.city) return false;
   if (f.days && Date.now() - Date.parse(l.stage === 'awarded' ? seenDay(l) : l.applied || l.issued) > f.days * DAY) return false;
-  if (f.has && !contactsOf(l).some(x => f.has === 'any' ? x.phone || x.email : x[f.has])) return false;
+  if (f.has && !HAS[f.has]?.[1](contactsOf(l), l)) return false;
   if (f.q) {
     const t = [l.desc, l.type, l.address, l.city, l.zip, l.no, l.use, ...l.tags.map(k => WORK[k][0]), ...l.contacts.flatMap(x => [x.name, x.company])].join(' ').toLowerCase();
     // Commas mean "any of these"; words within a term must all appear.
@@ -66,7 +67,7 @@ function match(l, f, skipStage) {
   return true;
 }
 const seenDay = l => approvedOn(l) || l.issued || l.applied || '';
-const SORT = { approved: byApproval, score: (a, b) => b.score - a.score, new: (a, b) => seenDay(b).localeCompare(seenDay(a)), value: (a, b) => (b.value || 0) - (a.value || 0), near: (a, b) => a.dist - b.dist };
+const SORT = { approved: byApproval, score: (a, b) => b.score - a.score, new: (a, b) => seenDay(b).localeCompare(seenDay(a)) || b.score - a.score, value: (a, b) => (b.value || 0) - (a.value || 0), near: (a, b) => a.dist - b.dist };
 
 // ---------- words to say ----------
 function fill(t, l, c) {
@@ -104,10 +105,10 @@ const where = l => [l.address, l.city].filter(Boolean).join(', ') || 'Address no
 // One lead is one row. The row answers what, where, how much and who; everything else is a click away.
 function card(l) {
   const c = bestContact(l), x = crm(l.id), man = applicantOf(l), all = contactsOf(l), p = man?.phone ? man : c?.phone ? c : all.find(k => k.phone), e = man?.email ? man : c?.email ? c : all.find(k => k.email), k = man || p || e || c, id = esc(l.id), quiet = noPhones(l), read = l.detail === 'done';
-  const find = !man && !read && !quiet, open = `<button class="btn${find ? ' main' : ''}" data-sync="${id}">${I.sync}${find ? 'Sync' : 'Open'}</button>`, big = find ? '' : ' main';
+  const city = srcOf(l)?.county ? syncable(l.city) : null, find = !man && !read && (city ?? !quiet), open = city === false ? '' : `<button class="btn${find ? ' main' : ''}" data-sync="${id}">${I.sync}${find ? 'Sync' : 'Open'}</button>`, big = find ? '' : ' main';
   const act = x.dnc ? '<span class="chip due">Do not contact</span>' : (find || (!p && !e) ? open : '') + (p ? `<a class="btn${big}" href="${tel(p)}" data-reach="call" data-id="${id}">${I.call}Call</a>` : '') + (e && !(find && p) ? `<a class="btn${p ? '' : big}" href="${esc(mailto(l, e))}" data-reach="email" data-id="${id}">${I.mail}Email</a>` : '');
   const who = k && (k.name || k.company), firm = k?.company || all.find(a => a.role === 'contractor' && a.company)?.company, office = p && p !== man && (man || p.company) ? 'Company number' : '';
-  const note = man?.borrowed ? ['Applied for their other permits', office].filter(Boolean).join('. ') : man ? office || (p || e ? '' : 'No phone or email listed') : [office, isDown(l) ? 'City site is down right now' : openedId === l.id && !read ? 'Waiting for the permit page' : quiet ? 'This office does not name the applicant' : sheet(l) ? 'The city report names no applicant' : read ? 'No applicant on the permit' : 'Applicant not found yet'].filter(Boolean).join('. ');
+  const note = man?.borrowed ? ['Applied for their other permits', office].filter(Boolean).join('. ') : man ? office || (p || e ? '' : 'No phone or email listed') : [office, isDown(l) ? 'City site is down right now' : openedId === l.id && !read ? 'Waiting for the permit page' : quiet ? 'The county does not list the applicant' : sheet(l) ? all.some(a => a.role === 'applicant' && a.company) ? 'A company applied, no person listed' : 'The city report names no applicant' : read ? 'No applicant on the permit' : 'Applicant not found yet'].filter(Boolean).join('. ');
   return `<article class="card lead${just === l.id ? ' synced' : openedId === l.id ? ' now' : ''}"><div class="l-job"><button class="open" data-open="${id}">${esc(titleOf(l))}</button><div class="row">${just === l.id ? '<span class="chip ok">Just synced</span>' : openedId === l.id ? '<span class="chip hot">Syncing now</span>' : ''}${l.fresh ? '<span class="chip new">New</span>' : ''}${timeChip(l)}<span class="sm mid">${esc(l.tags.slice(0, 2).map(t => WORK[t][0]).join(', '))}</span></div></div>
   <div class="l-where"><span>${esc(l.address || 'Address not listed')}</span><span class="sm mid">${esc(l.city || '')}${l.city ? ', ' : ''}${l.approx ? 'about ' : ''}${Math.max(1, Math.round(l.dist))} mi</span></div>
   <div class="l-val"><b>${l.value ? money(l.value) : '<span class="mid none">Not listed</span>'}</b><span class="sm mid">${dateLine(l)}</span></div>
@@ -118,16 +119,20 @@ const leadRows = r => `<div class="leads"><div class="lhead" aria-hidden="true">
 const seg = (name, val, o) => `<div class="seg" role="group">${o.map(([k, t, n]) => `<button data-seg="${name}" data-v="${k}" aria-pressed="${k === val}">${t}${n == null ? '' : ` <i>${n}</i>`}</button>`).join('')}</div>`;
 const sel = (id, label, val, o) => `<label class="f">${label}<select data-f="${id}">${o.map(([k, t]) => `<option value="${esc(k)}" ${String(k) === String(val) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
 function filterPanel() {
-  const f = filters, cities = [...new Set(S.all.map(l => l.city).filter(Boolean))].sort();
+  const f = filters;
   return `${S.settings.saved.length ? `<div><h3>Saved searches</h3>${S.settings.saved.map((s, i) => `<div class="row"><button class="link grow" data-saved="${i}">${esc(s.name)}</button><button class="link mid" data-unsave="${i}" aria-label="Delete ${esc(s.name)}">Remove</button></div>`).join('')}</div>` : ''}
   <div><h3>Type of work</h3><div class="wrap">${Object.entries(WORK).map(([k, [t]]) => `<button class="pick" data-work="${k}" aria-pressed="${f.work.includes(k)}">${t}</button>`).join('')}</div></div>
   ${sel('min', 'Job value', f.min, [[0, 'Any value'], [10000, '$10K and up'], [50000, '$50K and up'], [250000, '$250K and up'], [1000000, '$1M and up'], [10000000, '$10M and up']])}
   ${sel('prop', 'Property', f.prop, [['', 'Any property'], ['residential', 'House'], ['multifamily', 'Apartments and condos'], ['commercial', 'Commercial']])}
-  ${sel('has', 'Contact info', f.has, [['', 'Any'], ['any', 'Has phone or email'], ['phone', 'Has phone'], ['email', 'Has email']])}
-  ${sel('days', 'Filed or issued', f.days, [[0, 'Any time'], [3, 'Last 3 days'], [10, 'Last 10 days'], [30, 'Last 30 days'], [90, 'Last 90 days']])}
-  ${sel('city', 'City', f.city, [['', 'All cities'], ...cities.map(c => [c, c])])}
   ${sel('done', 'Outreach', f.done, [['new', 'Not contacted yet'], ['old', 'Already contacted'], ['all', 'Everyone']])}
   <div class="row"><button class="btn" data-do="save">Save search</button><button class="link" data-do="clear">Clear all</button></div>`;
+}
+/** The five choices people make most, in one row above the list. */
+function pickRow() {
+  const f = filters, n = new Map(); for (const l of S.all) if (l.city) n.set(l.city, (n.get(l.city) || 0) + 1);
+  const cities = [...new Set([...mainCities().map(c => c.city), ...[...n.keys()].sort()])];
+  return sel('city', 'City', f.city, [['', 'All cities'], ...cities.map(c => [c, `${c} (${n.get(c) || 0})`])]) + sel('has', 'Contact', f.has, [['', 'Everyone'], ...Object.entries(HAS).map(([k, [t]]) => [k, t])])
+    + sel('days', 'Date', f.days, [[0, 'Any time'], [7, 'Last 7 days'], [30, 'Last 30 days'], [60, 'Last 60 days'], [90, 'Last 90 days']]) + sel('sort', 'Sort by', f.sort, [['new', 'Newest first'], ['approved', 'Approved first'], ['score', 'Best match'], ['value', 'Highest value'], ['near', 'Closest']]);
 }
 function banner() {
   const s = S.scan, l = S.lastScan;
@@ -135,27 +140,20 @@ function banner() {
   const n = S.all.filter(x => x.fresh && match(x, F0, true)), aw = n.filter(x => x.moved > S.seenAt).length;
   if (n.length) return `<div class="note"><span><b>${n.length} new ${n.length === 1 ? 'lead' : 'leads'}</b>${aw ? `, ${aw} just approved` : ''}</span><span class="grow"></span><button class="link" data-do="fresh">${filters.fresh ? 'Show all leads' : 'Show only new'}</button><button class="link" data-do="seen">Mark as seen</button></div>`;
   const due = S.coverage.filter(c => c.how === 'report' && stale(c));
-  if (due.length && view() === 'leads' && !mainCities().length) return `<div class="note"><span><b>Get ${due.map(c => esc(c.city)).join(' and ')} permits too.</b> ${due.length > 1 ? 'Add their newest reports.' : 'Add its newest report.'}</span><span class="grow"></span>${due.map(c => `<button class="link" data-report="${esc(c.report)}">Add ${esc(c.city)}</button>`).join('')}</div>`;
+  if (due.length && view() === 'setup' && !mainCities().length) return `<div class="note"><span><b>Get ${due.map(c => esc(c.city)).join(' and ')} permits too.</b> ${due.length > 1 ? 'Add their newest reports.' : 'Add its newest report.'}</span><span class="grow"></span>${due.map(c => `<button class="link" data-report="${esc(c.report)}">Add ${esc(c.city)}</button>`).join('')}</div>`;
   if (l && l.tried && !l.ok) return '<div class="note bad"><b>The last scan could not read any permit sites.</b><a href="#setup">See why</a></div>';
   return '';
 }
-// One look answers "did every city work?"
 const MAIN = ['Boise', 'Meridian', 'Nampa', 'Caldwell', 'Eagle', 'Kuna', 'Star', 'Middleton', 'Garden City'];
 const mainCities = () => MAIN.map(m => S.coverage.find(c => c.city === m)).filter(c => c && c.name.endsWith(', ID'));
-const cityLeads = c => S.all.filter(l => l.city?.toLowerCase() === c.city.toLowerCase()).length;
-const cityState = c => c.how === 'auto' ? (c.count == null ? ['wait', 'Waiting for its first scan'] : ['ok', 'Working']) : c.how === 'error' ? ['bad', 'Last scan failed'] : c.how === 'report' ? (!c.newest ? ['add', 'Add its permits'] : stale(c) ? ['add', 'Add newer permits'] : ['ok', 'Up to date']) : c.how === 'part' ? ['part', 'Partly covered'] : ['off', 'Not covered'];
-function cityStrip() {
-  const all = mainCities(); if (!all.length) return '';
-  const l = S.lastScan;
-  return `<section class="cities" aria-label="City check"><div class="sm"><b>City check</b> <span class="mid">${S.scan.running ? 'Scanning now' : l ? `Last scan ${clock(l.at)}` : 'Not scanned yet'}</span> <a href="#setup">Details</a></div><ul>${all.map(c => { const [k, t] = cityState(c); const body = `<b>${esc(c.city)}</b> ${cityLeads(c)}<span>${t}</span>`; return `<li class="${k}">${k === 'add' ? `<button data-report="${esc(c.report)}">${body}</button>` : body}</li>`; }).join('')}</ul></section>`;
-}
 function leadsView() {
   const s = S.settings;
   if (!s.place) { main.innerHTML = `<div class="empty" style="margin-top:8vh"><img src="${preview?.logo || 'logo.svg'}" alt=""><h1>Where do you work?</h1><p class="mid">Set your location and how far you'll drive. Sparrow finds the permit offices in that circle and pulls in the jobs.</p><button class="btn main" data-do="area">${I.pin}Set my area</button></div>`; return; }
-  main.innerHTML = `<div class="top"><div class="bar"><h1 class="grow">Leads</h1><button class="btn areabtn" data-do="area">${I.pin}${esc(s.place.name)}, ${s.radius} mi</button><button class="btn" data-do="scan" id="scanbtn">${I.scan}<span></span></button><button class="btn main" data-do="syncall">${I.sync}Sync all permits</button></div>
-  <div id="banner"></div><div id="cities"></div>
+  main.innerHTML = `<div class="top"><div class="bar"><h1 class="grow">Leads</h1><button class="btn areabtn" data-do="area">${I.pin}${esc(s.place.name)}, ${s.radius} mi</button><button class="btn" data-do="scan" id="scanbtn">${I.scan}<span></span></button><button class="btn main" data-do="syncall">${I.sync}<span id="synclabel">Sync all permits</span></button></div>
+  <div id="banner"></div>
   <div class="bar"><label class="search">${I.find}<input id="q" type="search" aria-label="Search permits" placeholder="Search: concrete, demolition, a street, a builder" value="${esc(filters.q)}"></label><button class="btn only-m" data-do="filters">${I.filt}Filters<span id="fcount"></span></button></div>
-  <div class="bar"><span id="stages"></span><span class="grow"></span><select id="sort" aria-label="Sort by" style="width:auto">${[['approved', 'Approved first'], ['score', 'Best first'], ['new', 'Newest'], ['value', 'Highest value'], ['near', 'Closest']].map(([k, t]) => `<option value="${k}" ${k === filters.sort ? 'selected' : ''}>${t}</option>`).join('')}</select>${seg('layout', layout, [['list', 'List'], ['map', 'Map']])}</div></div>
+  <div class="picks" id="picks">${pickRow()}</div>
+  <div class="bar"><span id="stages"></span><span class="grow"></span>${seg('layout', layout, [['list', 'List'], ['map', 'Map']])}</div></div>
   <div class="cols"><aside class="filters side" aria-label="Filters">${filterPanel()}</aside><div id="list"></div></div>`;
   list();
 }
@@ -165,22 +163,26 @@ const reach = l => contactsOf(l).some(c => c.phone || c.email), phoneSized = () 
 // A lead is ready when there is a number and the person who applied. A company number alone is not enough.
 const ready1 = l => reach(l) && (!!applicantOf(l) || l.detail === 'done');
 const srcOf = l => S.sources.find(x => x.id === l.source), sheet = l => !!srcOf(l)?.sheet; // its city lists permits in reports, so there is no page per permit to open
-const pageOf = l => { const s = srcOf(l); return s?.sheet ? s.site : s?.search && l.link === s.home && !s.search.includes('{no}') ? s.search : l.link; };
+const pageOf = l => { const s = srcOf(l); if (s?.county) return S.sources.find(x => x.kind !== 'arcgis' && x.city === l.city && x.site)?.site; return s?.sheet ? s.site : s?.search && l.link === s.home && !s.search.includes('{no}') ? s.search : l.link; };
 let needIds = [], bareIds = [], wantSync = null, openedId = null; const kept = new Set(); // synced rows stay where they were, so the next one is right below
 const CITY_ORDER = ['Meridian', 'Eagle', 'Nampa', 'Caldwell', 'Kuna', 'Star', 'Middleton', 'Boise'];
 // The one synced last stands out in green for a minute, or until the next one is synced.
 let just = null, justT = 0;
 function justSynced(id) { just = id; clearTimeout(justT); justT = setTimeout(() => { just = null; if (view() === 'leads') list(); }, 60000); }
-const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 8;
+const helperOn = () => parseInt(document.documentElement.dataset.helper) >= 9;
+// Cities whose reports or list Sparrow reads go to that page. Boise and Eagle go through their permits one by one.
+const citySync = city => S.sources.some(s => s.city === city && s.site && (s.kind === 'report' || s.pdf)) ? { city } : { src: S.sources.find(s => s.city === city && !s.off && s.search && !s.county)?.id };
+const syncable = city => !!city && S.sources.some(s => s.city === city && !s.off && s.state === 'ID' && (s.site || s.search));
 async function startSync(want) {
   if (preview) return toast('This preview is a snapshot. Sync works on your live site.');
   if (!helperOn()) { wantSync = want; return helperModal(); }
   if (want.all) { // every city in turn: its new permits first, then the people who applied
-    const near = S.sources.filter(s => !s.off && s.state === 'ID'), rank = s => { const i = CITY_ORDER.indexOf(s.city); return i < 0 ? 99 : i; }, stops = [];
+    const only = view() === 'leads' && syncable(filters.city) ? filters.city : '', near = S.sources.filter(s => !s.off && s.state === 'ID' && (!only || s.city === only)), rank = s => { const i = CITY_ORDER.indexOf(s.city); return i < 0 ? 99 : i; }, stops = [];
     for (const s of near.sort((a, b) => rank(a) - rank(b))) {
-      const name = s.city || s.name.replace(/, ID$/, ''); if (s.kind === 'report' && (s.pdf || !s.sheet) && (s.behind || S.coverage.some(c => c.report === s.report))) stops.push({ name, city: s.city });
+      const name = s.city || s.name.replace(/, ID$/, ''); if ((s.kind === 'report' ? (s.pdf || !s.sheet) && (s.behind || S.coverage.some(c => c.report === s.report)) : s.pdf && s.sheet)) stops.push({ name, city: s.city });
       const ids = needIds.filter(id => lead(id)?.source === s.id); if (ids.length && s.search && !isDown({ source: s.id })) stops.push({ name, ids });
     }
+    if (only && !stops.length) return startSync(citySync(only));
     if (!stops.length) return toast('Everything is synced');
     return document.dispatchEvent(new CustomEvent('sparrow-open', { detail: JSON.stringify({ stops }) }));
   }
@@ -192,17 +194,15 @@ async function startSync(want) {
   S.down = (S.down || []).filter(d => d.host !== new URL(to.url).host);
   if (to.leadId) { openedId = to.leadId; kept.add(to.leadId); if (view() === 'leads') list(); }
   if (to.doneId) { kept.add(to.doneId); await reload(); justSynced(to.doneId); if (view() === 'leads') list(); }
-  if (to.sheet) toast(`Opening ${to.sheet}'s reports`);
+  if (to.sheet) toast(`Opening ${to.sheet}'s permit page`);
   document.dispatchEvent(new CustomEvent('sparrow-open', { detail: JSON.stringify({ ...to, ids: to.sheet ? [] : ids }) }));
 }
-/** One button per city that still has leads without a contact. */
+function needs(rows) { needIds = rows.filter(l => !ready1(l) && !crm(l.id).dnc && l.detail !== 'done' && !noPhones(l) && !sheet(l)).map(l => l.id); bareIds = needIds.filter(id => id !== openedId && !isDown(lead(id))); }
+/** Refreshes who still needs a contact, and names the cities whose site is down. */
 function cityButtons() {
-  const n = new Map(); for (const id of bareIds) { const s = lead(id)?.source; n.set(s, (n.get(s) || 0) + 1); }
-  const b = [...n].map(([id, c]) => [S.sources.find(s => s.id === id), c]).filter(([s]) => s?.search).sort((a, z) => z[1] - a[1]).map(([s, c]) => `<button class="btn" data-syncsrc="${esc(s.id)}">${I.sync}${esc(s.city || s.name.replace(/, ID$/, ''))} <span class="mid">${c.toLocaleString('en-US')}</span></button>`);
+  const rows = S.all.filter(l => match(l, F0)); needs(rows);
   const d = (S.down || []).filter(d => S.all.some(l => d.ids.includes(l.source))).map(d => `<span class="sm mid">${esc(d.name)}'s site is down right now</span>`);
-  const r = S.sources.filter(s => s.kind === 'report' && (s.pdf || !s.sheet) && (s.behind || S.coverage.some(c => c.report === s.report))).map(s => `<button class="btn" data-city="${esc(s.city)}">${I.sync}${esc(s.city)} ${s.pdf ? 'reports' : 'permits'}</button>`);
-  const reports = r.length ? `<div class="row citysync"><b>Get new permits</b>${r.join('')}</div>` : '';
-  return reports + (b.length + d.length ? `<div class="row citysync"><b>Find applicants</b>${b.join('')}${d.join('')}</div>` : '');
+  return d.length ? `<div class="row citysync">${d.join('')}</div>` : '';
 }
 const isDown = l => (S.down || []).some(d => d.ids.includes(l.source));
 // While a city is down, keep checking, and say when it is back.
@@ -225,6 +225,7 @@ document.addEventListener('sparrow-synced', guard(async e => {
   const r = JSON.parse(e.detail); if (r.down) { kept.delete(openedId); openedId = null; await reload(); if (view() === 'leads') list(); return toast(`${r.down}'s permit site is down right now. Sparrow will say when it is back.`); }
   if (r.opened) { openedId = r.opened; kept.add(r.opened); if (view() === 'leads') list(); return; }
   if (r.allDone) return toast('Every city is done');
+  if ('learned' in r) { if (r.learned) { await reload(); render(); toast(`${r.learned} was added`); } return; }
   if (r.failed) openedId = null;
   if (r.error) throw new Error(r.error);
   await reload();
@@ -244,21 +245,17 @@ function list() {
   const base = S.all.filter(l => match(l, filters, true)), n = k => base.filter(l => l.stage === k).length, f = filters;
   const rows = base.filter(l => f.stage === 'all' || l.stage === f.stage).sort(SORT[f.sort] || SORT.score);
   $('#stages').innerHTML = seg('stage', f.stage, [['all', 'All', base.length], ['awarded', 'Approved', n('awarded')], ['upcoming', 'Waiting', n('upcoming')]]);
-  $('#banner').innerHTML = banner(); $('#cities').innerHTML = cityStrip();
-  const on = f.work.length + ['min', 'prop', 'has', 'days', 'city'].filter(k => f[k]).length; $('#fcount').textContent = on ? ` (${on})` : '';
+  $('#banner').innerHTML = banner(); $('#synclabel').textContent = f.city && syncable(f.city) ? `Sync ${f.city}` : 'Sync all permits';
+  const on = f.work.length + ['min', 'prop'].filter(k => f[k]).length; $('#fcount').textContent = on ? ` (${on})` : '';
   const b = $('#scanbtn'); b.disabled = S.scan.running; b.title = S.lastScan ? `Last scan ${clock(S.lastScan.at)}` : ''; $('span', b).textContent = S.scan.running ? 'Scanning' : 'Scan now';
   if (map) { map.remove(); map = null; }
-  needIds = rows.filter(l => !ready1(l) && !crm(l.id).dnc && l.detail !== 'done' && !noPhones(l) && !sheet(l)).map(l => l.id); bareIds = needIds.filter(id => id !== openedId && !isDown(lead(id)));
+  needs(rows);
   const el = $('#list');
   if (!rows.length) { el.innerHTML = `<div class="empty"><h2>${S.scan.running ? 'Looking for permits' : S.all.length ? 'Nothing matches' : 'No permits yet'}</h2><p class="mid">${S.scan.running ? 'Leads show up here as each permit office is read.' : S.all.length ? 'Try the other tab, or clear a filter.' : S.lastScan ? 'The last scan found no permits here. Settings shows which cities Sparrow can read.' : 'Run a scan to pull in permits near you.'}</p>${S.scan.running ? '' : S.all.length ? '<button class="btn" data-do="clear">Clear filters</button>' : S.lastScan ? '<a class="btn main" href="#setup">Check permit offices</a>' : '<button class="btn main" data-do="scan">Scan now</button>'}</div>`; return; }
   if (layout === 'map') { el.innerHTML = '<div id="map"></div>'; return drawMap(rows); }
-  const ready = rows.filter(l => ready1(l) && !kept.has(l.id)), bare = rows.filter(l => !ready1(l) || kept.has(l.id)), left = bare.filter(l => !ready1(l)).length;
-  shownBare = Math.max(shownBare, Math.min(bare.length, bare.findIndex(l => l.id === bareIds[0]) + 4));
-  const more = (n, all, k) => all.length > n ? `<p style="text-align:center;margin-top:20px"><button class="btn" data-do="${k}">Show more (${all.length - n} left)</button></p>` : '';
-  // Approved jobs get their own section on top. Any other sort order is one plain list.
-  const split = f.sort === 'approved' && f.stage === 'all', yes = split ? ready.filter(l => l.stage === 'awarded') : [], wait = split ? ready.filter(l => l.stage !== 'awarded') : [];
-  const part = (t, say, all, n, k) => all.length ? `<section class="group-s"><div><h2>${t} (${all.length.toLocaleString('en-US')})</h2><p class="sm mid">${say}</p></div>${leadRows(all.slice(0, n))}${more(n, all, k)}</section>` : '';
-  el.innerHTML = `${split ? part('Approved', 'Cleared to start, with the person who applied. The newest approvals are on top.', yes, shown, 'more') + part('Waiting for approval', 'Filed, and still with the city.', wait, shownWait, 'moreWait') : ready.length ? `${leadRows(ready.slice(0, shown))}${more(shown, ready, 'more')}` : ''}${bare.length ? `<section class="${ready.length ? 'nocontact' : ''}"><div class="bar"><div><h2>Applicant or number still missing (${left.toLocaleString('en-US')})</h2><p class="sm mid">Approved ones are first here too. Pick a city, then press Next permit on each page. The person who applied fills in here, and on the rest of their company\'s permits.</p></div></div>${cityButtons()}${leadRows(bare.slice(0, shownBare))}${more(shownBare, bare, 'moreBare')}</section>` : ''}`;
+  if (openedId) shown = Math.max(shown, rows.findIndex(l => l.id === openedId) + 3);
+  const set = ['q', 'city', 'has', 'days', 'min', 'prop'].some(k => f[k]) || f.work.length || f.stage !== 'all' || f.done !== 'new';
+  el.innerHTML = `<div class="count sm"><span class="mid">Showing ${Math.min(shown, rows.length).toLocaleString('en-US')} of ${rows.length.toLocaleString('en-US')} ${rows.length === 1 ? 'lead' : 'leads'}</span>${set ? '<button class="link" data-do="clear">Clear filters</button>' : ''}</div>${leadRows(rows.slice(0, shown))}${rows.length > shown ? '<p class="morebtn"><button class="btn" data-do="more">Show more</button></p>' : ''}`;
 }
 // The map is drawn from street data that ships with Sparrow (Treasure Valley), with online street tiles on top where they load.
 let baseMap;
@@ -311,7 +308,7 @@ function logForm(id) {
   <button class="btn main" data-do="log">Save</button>`;
 }
 // Some cities let people open a permit page but not software. Then the person opens it and pastes what they see.
-const pasteBox = (l, cs) => preview || sheet(l) || !/^https:/.test(l.link || '') || l.detail === 'pending' || cs.some(k => k.phone || k.email) ? '' : `<div class="say stack"><p>${l.detail === 'manual' ? `${esc(l.sourceName)} only lets people open its permit pages, so Sparrow can't read this one for you.` : 'The phone or email may be on the permit page.'} Press Sync, or open it, select all, copy, and paste here.</p><div class="row"><a class="btn" href="${esc(l.link)}" target="_blank" rel="noopener">Open permit page</a></div><textarea id="ptext" aria-label="Pasted permit page" placeholder="Paste the permit page here"></textarea></div>`;
+const pasteBox = (l, cs) => preview || sheet(l) || srcOf(l)?.county || !/^https:/.test(l.link || '') || l.detail === 'pending' || cs.some(k => k.phone || k.email) ? '' : `<div class="say stack"><p>${l.detail === 'manual' ? `${esc(l.sourceName)} only lets people open its permit pages, so Sparrow can't read this one for you.` : 'The phone or email may be on the permit page.'} Press Sync, or open it, select all, copy, and paste here.</p><div class="row"><a class="btn" href="${esc(l.link)}" target="_blank" rel="noopener">Open permit page</a></div><textarea id="ptext" aria-label="Pasted permit page" placeholder="Paste the permit page here"></textarea></div>`;
 function drawLead() {
   const l = lead(openId); if (!l) return drawer.close();
   const c = crm(l.id), cs = contactsOf(l), b = bestContact(l), acts = S.activities.filter(a => a.leadId === l.id);
@@ -323,7 +320,7 @@ function drawLead() {
   <section><h2>Who to contact</h2>${l.detail === 'pending' ? '<p class="say sm" id="fetching">Opening the permit page to get the contact…</p>' : ''}
   ${cs.map((k, i) => `<div class="contact"><div><b>${esc(k.name || k.company)}</b> <span class="mid sm">${ROLE[k.role]}</span>${k.name && k.company ? `<div class="mid">${esc(k.company)}</div>` : ''}${k.phone ? `<div class="ph">${k.phone}</div>${k.borrowed ? '<div class="mid sm">From another permit by this company</div>' : k.looked ? '<div class="mid sm">You looked this up</div>' : ''}` : ''}${k.email ? `<div>${esc(k.email)}</div>` : ''}${!k.phone && !k.email ? '<div class="mid sm">No phone or email on the permit</div>' : ''}</div>${c.dnc || (!k.phone && !k.email) ? '' : `<div class="act">${k.phone ? `<a class="btn main" href="${tel(k)}" data-reach="call" data-id="${esc(l.id)}">${I.call}Call</a>` : ''}${k.email ? `<a class="btn ${k.phone ? '' : 'main'}" href="${esc(mailto(l, k))}" data-reach="email" data-id="${esc(l.id)}">${I.mail}Email</a>` : ''}</div>`}</div>`).join('') || (l.detail === 'pending' || l.detail === 'manual' ? '' : '<p class="mid">The city did not list a contact on this permit.</p>')}
   ${pasteBox(l, cs)}
-  <div class="row">${preview || c.dnc || contactsOf(l).some(k => k.phone && !k.borrowed && !k.looked) ? '' : `<button class="btn main" data-sync="${esc(l.id)}">${I.sync}${noPhones(l) ? 'Open permit' : 'Sync contact'}</button>`}<button class="btn" data-do="contact">Add phone or email</button></div></section>
+  <div class="row">${preview || c.dnc || (srcOf(l)?.county && !syncable(l.city)) || contactsOf(l).some(k => k.phone && !k.borrowed && !k.looked) ? '' : `<button class="btn main" data-sync="${esc(l.id)}">${I.sync}${noPhones(l) ? 'Open permit' : 'Sync contact'}</button>`}<button class="btn" data-do="contact">Add phone or email</button></div></section>
   ${c.dnc || !cs.some(k => k.phone) ? '' : `<section><h2>What to say</h2><p class="say">${esc(fill(`Hi, is this {first}? This is {me} with {company}. I saw the ${l.planned ? 'plans' : 'permit'} for {address} and wanted to ask: do you have {service} lined up for that job yet?`.replace('is this {first}', b?.name ? 'is this {first}' : 'how are you'), l, b))}</p></section>`}
   <section class="log" id="log">${logForm(l.id)}</section>
   <section><h2>History</h2>${acts.length ? `<ul class="tl">${acts.map(a => `<li><b>${OUTCOMES[a.outcome]?.[0] || 'Note'}</b> <span class="mid sm">${new Date(a.ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>${a.note ? `<p>${esc(a.note)}</p>` : ''}${a.followUp ? `<p class="sm mid">Follow up ${niceDay(a.followUp)}</p>` : ''}</li>`).join('')}</ul>` : '<p class="mid">Nothing logged yet. Calls, emails and notes you save show up here.</p>'}</section>
@@ -358,9 +355,9 @@ const stale = c => !c.newest || Date.now() - Date.parse(c.newest) > 14 * DAY;
 function coverRow(c) {
   const land = [c.county && `${c.county} permits around ${c.city}`, c.plans && 'new developments'].filter(Boolean).join(' and '), daily = land && `${land[0].toUpperCase()}${land.slice(1)} are scanned daily`;
   const [chip, cls, text] = c.how === 'auto' ? ['Scanned daily', 'start', `${c.count == null ? 'Not scanned yet' : `${c.count} permits at the last scan`}${c.feed && c.newest ? `, up to ${shortDay(c.newest)}` : ''}${c.manualContact ? '. You open the permit page to get the contact' : ''}`]
-    : c.how === 'error' ? ['Problem', 'due', c.note] : c.how === 'report' ? ['You add them', 'hot', `${c.newest ? `Permits up to ${shortDay(c.newest)}${stale(c) ? '. Time for newer ones' : ''}` : 'None added yet'}${daily ? `. ${daily}` : ''}`]
+    : c.how === 'error' ? ['Problem', 'due', c.note] : c.how === 'report' ? ['Sync to update', 'hot', `${c.newest ? `Permits up to ${shortDay(c.newest)}${stale(c) ? '. Time for newer ones' : ''}` : 'None added yet'}${daily ? `. ${daily}` : ''}`]
     : c.how === 'part' ? ['Partly', 'hot', [c.note, daily].filter(Boolean).join('. ')] : ['Not readable', '', c.note];
-  return `<div class="src"><div><b>${esc(c.name)}</b> <span class="chip ${cls}">${chip}</span><div class="sm mid">${c.dist} mi. ${esc(text)}</div></div>${c.how === 'report' ? `<button class="btn ${stale(c) ? 'main' : ''}" data-report="${esc(c.report)}">Add permits</button>` : c.ask ? `<button class="btn" data-ask="${esc(c.city)}">Ask for permits</button>` : ''}</div>`;
+  return `<div class="src"><div><b>${esc(c.name)}</b> <span class="chip ${cls}">${chip}</span><div class="sm mid">${c.dist} mi. ${esc(text)}</div></div>${syncable(c.city) ? `<div class="row">${c.how === 'report' ? `<button class="link" data-report="${esc(c.report)}">Add a file</button>` : ''}<button class="btn" data-city="${esc(c.city)}">${I.sync}Sync</button></div>` : c.how === 'report' ? `<button class="btn" data-report="${esc(c.report)}">Add a file</button>` : c.ask ? `<button class="btn" data-ask="${esc(c.city)}">Ask for permits</button>` : ''}</div>`;
 }
 // Permit lists are public records, so a closed website is not the end of the road: the city has to answer a request.
 const askText = c => `Hello,\n\nUnder the Idaho Public Records Act, please send me a list of building permits applied for and issued by the City of ${c.city} in the last 60 days. A spreadsheet or PDF is fine.\n\nPlease include, where you have it: permit number, date applied, date issued, status, job address, description of work, job value, and the contractor or applicant name, phone and email.\n\nIf you already make a regular permit report, could you add me to the ${c.often || 'monthly'} email list, or tell me where it is posted?\n\nThank you,\n${S.settings.me || '[your name]'}${S.settings.company ? `\n${S.settings.company}` : ''}`;
@@ -371,7 +368,7 @@ function askCity(city) {
 }
 function setupView() {
   const s = S.settings, l = S.lastScan, cov = S.coverage, known = cov.filter(c => c.how !== 'none'), none = cov.filter(c => c.how === 'none'), spot = `${s.place.lat},${s.place.lng},${s.radius}`;
-  const srcs = S.sources.filter(x => x.kind !== 'report' && miles(x.lat, x.lng, s.place.lat, s.place.lng) <= s.radius), can = known.filter(c => ['auto', 'report', 'part'].includes(c.how)).length;
+  const srcs = S.sources.filter(x => (x.kind !== 'report' || x.custom) && miles(x.lat, x.lng, s.place.lat, s.place.lng) <= s.radius), can = known.filter(c => ['auto', 'report', 'part'].includes(c.how)).length;
   main.innerHTML = `<div class="top"><h1>Settings</h1><div id="banner">${S.scan.running ? banner() : ''}</div></div><div class="set"><div class="stack" style="gap:34px">
   <section><h2>Search radius</h2><div class="radii" role="group" aria-label="Search radius">${RADII.map(r => `<button data-radius="${r}" aria-pressed="${r === s.radius}"><b>${r}</b> miles</button>`).join('')}</div>
   <div class="row"><span>Measured from <b>${esc(s.place.name)}</b></span><button class="link" data-do="area">Change center</button></div>
@@ -383,10 +380,10 @@ function setupView() {
   <section><h2>Your business</h2><label class="f">What you sell<select data-s="service">${Object.entries(SERVICES).map(([k, [t]]) => `<option value="${k}" ${k === s.service ? 'selected' : ''}>${t}</option>`).join('')}</select></label><p class="sm mid">Puts the jobs most likely to need you at the top.</p>
   <label class="f">Company name<input data-s="company" value="${esc(s.company)}" autocomplete="organization"></label><label class="f">Your name<input data-s="me" value="${esc(s.me)}" autocomplete="name"></label></section>
   <section><h2>Email you send</h2><label class="f">Subject<input data-s="emailSubject" value="${esc(s.emailSubject || SUBJECT)}"></label><label class="f">Message<textarea data-s="emailBody" style="min-height:210px">${esc(s.emailBody || BODY)}</textarea></label><p class="sm mid">Sparrow fills in {first}, {address}, {work}, {service}, {me} and {company}. US rules for sales email call for your mailing address and an easy way to opt out, so add both.</p></section></div>
-  <div class="stack" style="gap:34px"><section><h2>Cities within ${s.radius} miles</h2><p>${mainCities().length ? `The main Treasure Valley cities come first. ` : ''}Sparrow gets all or some permits for <b>${can} of ${cov.length}</b> places.</p><div>${[...mainCities(), ...known.filter(c => !mainCities().includes(c))].map(coverRow).join('')}</div>
+  <div class="stack" style="gap:34px"><section><h2>Cities within ${s.radius} miles</h2><p>${mainCities().length ? `The main Treasure Valley cities come first. ` : ''}Sparrow gets all or some permits for <b>${can} of ${cov.length}</b> places.</p>${cityButtons()}<div>${[...mainCities(), ...known.filter(c => !mainCities().includes(c))].map(coverRow).join('')}</div>
   ${none.length ? `<details><summary>${none.length} more with no permit site Sparrow knows of</summary><p class="sm mid" style="margin-top:8px">${none.map(c => esc(c.city)).join(', ')}. If one of them has an online permit search, add its address below.</p></details>` : ''}</section>
   <section><h2>Permit offices scanned</h2><div>${srcs.map(x => `<div class="src"><div><b>${esc(x.name)}</b><div class="sm" style="color:${x.error ? 'var(--bad)' : 'var(--mid)'}">${x.off ? 'Off' : x.error ? esc(x.error) : x.lastOk ? `${x.count} permits, read ${clock(x.lastAt)}` : 'Not read yet'}</div></div><div class="row">${x.custom ? `<button class="link mid" data-rmsrc="${esc(x.id)}">Remove</button>` : ''}<button class="btn" data-src="${esc(x.id)}" data-off="${x.off ? '' : 1}">${x.off ? 'Turn on' : 'Turn off'}</button></div></div>`).join('') || '<p class="mid">None yet. They show up after the first scan.</p>'}</div>${(l?.notes || []).map(n => `<p class="sm" style="color:var(--bad)">${esc(n)}</p>`).join('')}
-  <form id="addsrc" class="stack"><label class="f">Add a permit office by web address<input name="url" type="url" required placeholder="https://permits.yourcity.gov/CitizenAccess/"></label><p class="sm mid">Works with Accela, Socrata and ArcGIS sites that allow software.</p><button class="btn">Add office</button></form></section></div></div>`;
+  <form id="addsrc" class="stack"><label class="f">Add a permit office by web address<input name="url" type="url" required placeholder="https://www.yourcity.gov/permit-reports"></label><label class="f">City and state<input name="city" placeholder="Emmett, ID" autocomplete="off"></label><label class="f">What is on that page?<select name="kind"><option value="files">Reports to download (PDF or CSV)</option><option value="search">A permit search</option></select></label><p class="sm mid">You can also open the page in Chrome and press the Sparrow button in the toolbar. It works out what kind of page it is.</p><button class="btn">Add office</button></form></section></div></div>`;
 }
 function reportModal(key) {
   const src = S.sources.find(x => x.report === key), c = S.coverage.find(x => x.report === key), on = helperOn();
@@ -466,11 +463,11 @@ function csv() {
 }
 
 const DO = {
-  syncall: () => startSync({ all: true }), area: areaModal, helper: () => { modal.close(); wantSync = null; helperModal(); }, resync: async () => { modal.close(); if (wantSync) await startSync(wantSync); }, copyext: async () => { await navigator.clipboard.writeText('chrome://extensions'); toast('Copied. Paste it in a new tab.'); }, cancel: () => modal.close(), copyask: async () => { const t = $('#asktext'); t.select(); await navigator.clipboard.writeText(t.value); toast('Copied. Paste it into an email or the city form.'); }, close: () => drawer.close(), csv, more: () => { shown += 40; list(); }, moreWait: () => { shownWait += 40; list(); }, moreBare: () => { shownBare += 24; list(); },
+  syncall: () => startSync({ all: true }), area: areaModal, helper: () => { modal.close(); wantSync = null; helperModal(); }, resync: async () => { modal.close(); if (wantSync) await startSync(wantSync); }, copyext: async () => { await navigator.clipboard.writeText('chrome://extensions'); toast('Copied. Paste it in a new tab.'); }, cancel: () => modal.close(), copyask: async () => { const t = $('#asktext'); t.select(); await navigator.clipboard.writeText(t.value); toast('Copied. Paste it into an email or the city form.'); }, close: () => drawer.close(), csv, more: () => { shown += 40; list(); },
   scan: async () => { S.scan = (await api('POST', 'scan', {})).scan; view() === 'leads' ? list() : render(); watch(); },
   seen: async () => { await api('POST', 'seen', {}); S.seenAt = Date.now(); filters.fresh = false; hydrate(S); render(); },
   fresh: () => { filters = filters.fresh ? { ...filters, fresh: false } : { ...F0, stage: 'all', done: 'all', fresh: true }; render(); },
-  clear: () => { filters = { ...F0, stage: filters.stage, sort: filters.sort }; modal.open && modal.close(); render(); },
+  clear: () => { filters = { ...F0, sort: filters.sort }; modal.open && modal.close(); render(); },
   save: () => { if (modal.open) modal.close(); ask('Save this search', '<label class="f">Name<input name="name" required maxlength="60" placeholder="Demolition over $50K"></label>', async ({ name }) => { S.settings = await api('PUT', 'settings', { saved: [...S.settings.saved, { name, filters: { ...filters, fresh: false } }] }); render(); }); },
   filters: () => { modal.innerHTML = `<div class="mb"><div class="row"><h2 class="grow">Filters</h2><button class="btn main" data-do="cancel">Show leads</button></div><div class="filters" style="position:static;max-height:none">${filterPanel()}</div></div>`; modal.showModal(); },
   locate: () => navigator.geolocation.getCurrentPosition(guard(async p => { const [x] = await api('GET', `places?lat=${p.coords.latitude}&lng=${p.coords.longitude}`); x ? pick(x) : toast('Sparrow covers US locations only'); }), () => toast('Location is blocked. Type your city instead.')),
@@ -490,7 +487,7 @@ const DO = {
   hide: async () => { await patch(openId, { hidden: !crm(openId).hidden }); refresh(); drawer.close(); },
 };
 const redrawLog = () => { const n = $('#lnote').value; $('#log').innerHTML = logForm(openId); $('#lnote').value = n; };
-function setFilter(k, v) { filters[k] = v; shown = shownWait = 12; const side = $('.filters.side'); if (side) side.innerHTML = filterPanel(); list(); }
+function setFilter(k, v) { filters[k] = v; shown = 25; const side = $('.filters.side'); if (side) side.innerHTML = filterPanel(); const top = $('#picks'); if (top && !top.contains(document.activeElement)) top.innerHTML = pickRow(); list(); }
 
 document.addEventListener('click', guard(async e => {
   const t = e.target.closest('[data-reach],[data-do],[data-seg],[data-work],[data-out],[data-fu],[data-saved],[data-unsave],[data-src],[data-rmsrc],[data-done],[data-pick],[data-radius],[data-arad],[data-report],[data-ask],[data-sync],[data-city],[data-syncsrc],[data-open]'); if (!t) return;
@@ -510,7 +507,7 @@ document.addEventListener('click', guard(async e => {
   if (d.arad) { area.radius = +d.arad; $$('[data-arad]').forEach(x => x.setAttribute('aria-pressed', x === t)); return drawArea(); }
   if ('sync' in d) { if (modal.open) modal.close(); return await startSync({ leadId: d.sync }); }
   if (d.syncsrc) return await startSync({ src: d.syncsrc });
-  if (d.city) return await startSync({ city: d.city });
+  if (d.city) return await startSync(citySync(d.city));
   if (d.ask) { if (modal.open) modal.close(); return askCity(d.ask); }
   if (d.report) return reportModal(d.report);
   if (d.pick) return pick(JSON.parse(d.pick));
@@ -520,14 +517,13 @@ let pt, qt;
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'ptext' && t.value.length > 40) { const id = openId; clearTimeout(pt); pt = setTimeout(guard(async () => { await api('POST', 'parse', { leadId: id, text: t.value }); await reload(); if (openId === id) drawLead(); refresh(); toast('Contact added'); }), 400); }
-  if (t.id === 'q') { clearTimeout(qt); qt = setTimeout(() => { filters.q = t.value; shown = shownWait = 12; list(); }, 160); }
+  if (t.id === 'q') { clearTimeout(qt); qt = setTimeout(() => { filters.q = t.value; shown = 25; list(); }, 160); }
   if (t.id === 'place') { area.place = null; clearTimeout(pt); pt = setTimeout(guard(async () => { const q = t.value, r = await api('GET', `places?q=${encodeURIComponent(q)}`); if (!$('#place') || $('#place').value !== q) return; $('#opts').innerHTML = r.map(p => `<button type="button" data-pick="${esc(JSON.stringify(p))}">${esc(p.name)}</button>`).join(''); $('#opts').hidden = !r.length; }), 180); }
 });
 document.addEventListener('change', guard(async e => {
   const t = e.target, d = t.dataset;
   if (d.f) setFilter(d.f, ['min', 'days'].includes(d.f) ? +t.value : t.value);
   if (t.id === 'pdf') { const fs = [...t.files]; await addReports(fs.map(f => [f.name, () => sendPdf(f)])); if (t.isConnected) t.value = ''; }
-  if (t.id === 'sort') setFilter('sort', t.value);
   if (t.id === 'fudate') { draft.fu = t.value; redrawLog(); }
   if (t.id === 'status') { await patch(openId, { status: t.value }); refresh(); }
   if (d.move) { await patch(d.move, { status: t.value }); render(); }
@@ -537,7 +533,7 @@ document.addEventListener('change', guard(async e => {
 document.addEventListener('submit', guard(async e => {
   if (e.target.id === 'login') { e.preventDefault(); await api('POST', 'login', { password: e.target.password.value }); modal.close(); await start(); }
   if (e.target.id === 'replink') { e.preventDefault(); const url = e.target.url.value; e.target.reset(); await addReports([['that link', () => api('POST', 'report-link', { url })]]); }
-  if (e.target.id === 'addsrc') { e.preventDefault(); const b = $('button', e.target); b.disabled = true; b.textContent = 'Checking'; try { await api('POST', 'sources', { url: e.target.url.value }); await reload(); render(); toast('Added. Press Scan now to read it.'); } finally { b.disabled = false; b.textContent = 'Add office'; } }
+  if (e.target.id === 'addsrc') { e.preventDefault(); const b = $('button', e.target); b.disabled = true; b.textContent = 'Checking'; try { await api('POST', 'sources', { url: e.target.url.value, city: e.target.city.value, kind: e.target.kind.value }); await reload(); render(); toast('Added'); } finally { b.disabled = false; b.textContent = 'Add office'; } }
 }));
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'place') { e.preventDefault(); $('#opts button')?.click(); } });
 for (const d of [drawer, modal]) d.addEventListener('click', e => { if (e.target === d && !$('#login')) d.close(); });

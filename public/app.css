@@ -40,7 +40,6 @@ label.f{display:grid;gap:5px;font-weight:600;font-size:13px}label.c{display:flex
 .act{display:grid;grid-template-columns:1fr 1fr;gap:8px;position:relative;z-index:1}
 .empty{border-radius:18px;background:var(--wash);padding:44px 24px;text-align:center;display:grid;gap:12px;justify-items:center}.empty p{max-width:52ch}.empty img{width:84px}
 #map,#areamap{border-radius:var(--r);background:#eef1ee;z-index:0}#map{height:calc(100dvh - 230px);min-height:380px}#areamap{height:min(46dvh,400px);cursor:grab}.leaflet-container{font:inherit}.town{font-weight:650;font-size:13px;color:#22384d;white-space:nowrap;transform:translate(-50%,-50%);width:max-content;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 5px #fff;pointer-events:none}.town.big{font-size:15.5px}.far .town{font-size:12px}.far .town.close{display:none}.center{width:26px;height:26px;border-radius:50%;background:var(--sky);border:4px solid #fff;box-shadow:0 2px 8px #0006;cursor:grab}
-.nocontact{margin-top:34px;padding-top:24px;border-top:1px solid var(--line)}.nocontact .bar{margin-bottom:14px}
 .pin{width:18px;height:18px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#0b60df;border:2px solid #fff;box-shadow:0 1px 4px #0005}.pin.awarded{background:#1a9a63}
 
 table{width:100%;border-collapse:collapse}th{text-align:left;font-size:13px;color:var(--mid);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--line)}td{padding:13px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}tbody tr{cursor:pointer}tbody tr:hover{background:var(--wash)}
@@ -75,18 +74,14 @@ nav a{flex:1;flex-direction:column;gap:2px;font-size:12px;padding:7px 2px;positi
 #map{height:calc(100dvh - 330px)}.db,.dh{padding-left:16px;padding-right:16px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
-.cities{display:grid;gap:8px}.cities ul{list-style:none;margin:0;padding:0;display:flex;gap:8px;overflow-x:auto;scrollbar-width:thin}
-.cities li{flex:1 0 auto;border:1px solid var(--line);border-radius:10px;padding:7px 11px;font-size:13px;white-space:nowrap}
-.cities li span{display:block;font-size:12px;color:var(--mid)}.cities li.ok span{color:#13704a}.cities li.add span,.cities li.part span{color:var(--deep)}.cities li.bad span{color:var(--bad)}
 /* Big monitors: use the whole width */
 @media(min-width:1800px){main{padding-inline:36px}.cols{grid-template-columns:270px minmax(0,1fr)}
 .set{grid-template-columns:repeat(2,minmax(0,1fr))}.set>.stack:first-child{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px 44px!important;align-items:start}}
 @media(min-width:3000px){.set>.stack:last-child{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px 44px!important;align-items:start}}
-.cities li:has(button){padding:0}.cities li button{all:unset;cursor:pointer;display:block;padding:7px 11px;border-radius:10px}.cities li button:hover{background:var(--sky-soft)}.cities li button:focus-visible{outline:3px solid var(--sky)}
 /* Lead rows */
-#list{container:list/inline-size}.leads{display:grid;gap:10px;--cols:minmax(0,2.3fr) minmax(0,1.5fr) minmax(130px,.8fr) minmax(0,1.5fr) 232px}
+#list{container:list/inline-size}.leads{display:grid;gap:8px;--cols:minmax(0,2.3fr) minmax(0,1.5fr) minmax(130px,.8fr) minmax(0,1.5fr) 232px}
 .lhead,.lead{display:grid;grid-template-columns:var(--cols);gap:0 28px;align-items:center}.lhead{padding:0 23px;font-size:13px;font-weight:600;color:var(--mid)}
-.lead{padding:18px 22px}.lead>div{min-width:0}.lead .l-job{display:grid;gap:7px}.lead .open{-webkit-line-clamp:2;font-size:17px}.lead .row{gap:4px 9px}
+.lead{padding:13px 20px}.lead>div{min-width:0}.lead .l-job{display:grid;gap:7px}.lead .open{-webkit-line-clamp:2;font-size:17px}.lead .row{gap:4px 9px}
 .l-where,.l-val,.l-who{display:grid;gap:2px;overflow-wrap:anywhere}.l-val b{font-size:18px}.l-val .none{font-size:15px;font-weight:400}.l-who .ph{font-size:16px;font-weight:600;color:var(--deep);white-space:nowrap}
 .l-act{display:flex;gap:8px;justify-content:flex-end;position:relative;z-index:1;pointer-events:none}.l-act>*{pointer-events:auto;min-width:110px}
 @container list (max-width:1000px){.leads{--cols:minmax(0,2fr) minmax(0,1.3fr) 118px minmax(0,1.4fr) 112px}.lhead,.lead{column-gap:18px}.l-act{flex-direction:column}.l-act>*{min-width:0;padding-inline:10px}}
@@ -94,9 +89,14 @@ nav a{flex:1;flex-direction:column;gap:2px;font-size:12px;padding:7px 2px;positi
 /* The full view of one lead */
 @media(min-width:1300px){#drawer{width:min(1040px,72vw)}.db{display:block;columns:2;column-gap:40px;padding:26px 32px 60px}.db>section{break-inside:avoid;margin-bottom:30px}.db>section:first-child{column-span:all}.dh{padding-inline:32px}.db .big{font-size:27px}}
 @media(min-width:2200px){.lead{padding:22px 28px}.lhead{padding:0 29px}.lead .open{font-size:18.5px}.l-where,.l-who{font-size:16px}#drawer{width:1200px}}
-#banner:empty,#cities:empty{display:none}
+#banner:empty{display:none}
 .steps{margin:0;padding-left:22px;display:grid;gap:16px}.steps li>*+*{margin-top:8px}.steps code{padding:9px 12px;border:1px solid var(--line);border-radius:10px;font:inherit;font-weight:600}
 .lead.synced{border-color:#157a4e;box-shadow:0 0 0 2px #157a4e;background:#f2fbf6}.lead.now{border-color:#0b60df;box-shadow:0 0 0 2px #0b60df}
 .citysync{flex-wrap:wrap;margin:0 0 16px}
 .chip.ok{background:#157a4e;color:#fff;gap:5px}.chip.ok svg{width:13px;height:13px}
 .group-s{display:grid;gap:12px;margin-bottom:32px}.group-s>div>h2{margin-bottom:2px}
+.picks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.count{display:flex;justify-content:space-between;align-items:center;min-height:34px;margin-bottom:6px}.morebtn{text-align:center;margin-top:20px}
+@media(max-width:760px){.search{flex:1 1 0;min-width:0}.picks{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}
+/* One table-like list: rows share a frame, with a line between them */
+.leads{gap:0;border:1px solid var(--line);border-radius:var(--r);overflow:clip;background:#fff}.leads .lead{border:0;border-top:1px solid var(--line);border-radius:0}.leads .lead:first-child{border-top:0}.leads .lead:hover{box-shadow:none;background:var(--wash)}.lhead{padding:10px 20px;background:var(--wash)}.lead .open{font-size:16px}.l-val b{font-size:16px}.card.lead .open::after{border-radius:0}
+.leads .lead.synced{box-shadow:inset 0 0 0 2px #157a4e;background:#f2fbf6}.leads .lead.now{box-shadow:inset 0 0 0 2px #0b60df}

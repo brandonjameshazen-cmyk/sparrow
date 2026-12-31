@@ -243,7 +243,9 @@ test('Sync: every lead goes to a government page, and a list on screen teaches t
     const s = src.find(x => x.city === c), g = at({ source: s.id, no: 'X-1', city: c, link: s.sheet ? old : s.home, detail: 'manual' }); assert.equal(s.sheet ? g.url : s.search, u, c); assert.equal(!!g.sheet, !!s.sheet);
   }
   const plan = src.find(s => s.plans); assert.match(at({ source: plan.id, no: 'H-1', city: 'Eagle', link: plan.home }).url, /iworq\.net\/EAGLE\/permits/);
-  assert.equal(at({ source: src.find(s => s.county).id, no: 'BP1', city: 'Caldwell' }).noPhones, true);
+  // Permits that came from the county map go to the city's own page, and never to the county.
+  for (const c of ['Star', 'Middleton', 'Caldwell', 'Nampa', 'Garden City']) assert.equal(at({ source: src.find(s => s.county).id, no: 'BP1', city: c, link: 'https://www.canyoncounty.id.gov/building-department/', detail: 'manual' }).url, of(c).site);
+  assert.equal(at({ source: src.find(s => s.county).id, no: 'BP1', city: 'Parma' }), null);
   const link = 'https://portal.iworq.net/KUNA/permit/600/777', l = { id: 'k', no: '58908', address: '120 W Allspice Ct' };
   assert.deepEqual(linksOnPage([[{ 'Permit #': '58908', 'Site Address': 'x', link }, { 'Permit #': '1', link }]], [l]), [[l, link]]);
   const db = openDb(':memory:'), base = { id: 'k', source: 's', no: '58908', applied: day(2), stage: 'upcoming', tags: [], contacts: [{ company: 'Kuna Homes' }], link: 'home' };
@@ -316,4 +318,26 @@ test('Drawn reports: strokes are told apart by the letters around them', async (
   assert.deepEqual([`${I}ssued`, `Ca${I}dwe${I}${I}`, `M${I}LLER`, `${I}ocated`, `A${I}${I}`, `SER${I}ES`].map(strokes), ['Issued', 'Caldwell', 'MILLER', 'located', 'All', 'SERIES']);
   const box = (x, y, w, h) => [0, x, y, 1, x + w, y, 1, x + w, y + h, 1, x, y + h, 4]; // two strokes and a dash in one drawing
   assert.equal(glyphs([...box(0, 0, .5, 3.4), ...box(1.3, 0, .5, 3.4), ...box(3, 2, 1.3, .4)]).map(g => g.c).join(''), `${I}${I}-`);
+});
+test('Eagle: the primary contact counts as the person who applied, in any layout', () => {
+  const who = (t, tb) => { const c = readPermit(t, tb).contacts, a = c.find(x => x.role === 'applicant'); return [a?.name, a?.phone, c.some(x => /Oak Homes/.test(x.company))]; };
+  const ph = '(208) 555-0101', head = 'Permit #: 269733\nPermit Address: 12 Fern Ct\n';
+  for (const t of ['Contractor Name: Oak Homes LLC\nPrimary Contact: Dana Reed\nPrimary Contact Phone: 208-555-0101', 'Primary Contact\nDana Reed\n208-555-0101\nContractor\nOak Homes LLC', 'Contractor Name\nOak Homes LLC\nPrimary Contact\nName: Dana Reed\nPhone: 208-555-0101', 'Primary Contact Name\nDana Reed\nPrimary Contact Phone\n208-555-0101\nContractor Name\nOak Homes LLC', 'Primary Contact Dana Reed\nPhone 208-555-0101\nContractor: Oak Homes LLC']) assert.deepEqual(who(head + t), ['Dana Reed', ph, true], t);
+  assert.equal(who(head + 'Contractor: Oak Homes LLC', [[{ 'Contractor Name': 'Oak Homes LLC', 'Primary Contact': 'Dana Reed', 'Site Address': '12 Fern Ct' }]])[0], 'Dana Reed');
+  const firm = readPermit(head + 'Primary Contact\nOak Homes LLC\nPhone Number\n208-555-0101\nEagle, ID').contacts.find(c => c.role === 'applicant'); assert.deepEqual([firm.name, firm.company, firm.phone], [null, 'Oak Homes LLC', ph]);
+  assert.equal(who(head + 'Applicant: Lee Park\nPrimary Contact: Dana Reed')[0], 'Lee Park');
+});
+test('Kuna: its report names who applied, and reading it again fills in rows synced before', async () => {
+  const { feedLead } = await import('../lib/feeds.js'), s = builtins().find(x => x.city === 'Kuna'), row = people => feedLead({ no: '58001', date: us(4), type: 'Residential new construction', desc: 'New home', address: '5 E Elm St', people }, s);
+  assert.deepEqual(row(['DANA REED', 'ASH PLUMBING']).contacts.map(c => [c.role, c.name, c.company]), [['applicant', 'Dana Reed', null], ['contractor', null, 'ASH PLUMBING']]);
+  assert.deepEqual(row(['ASH HEATING AND AIR']).contacts.map(c => [c.role, c.name, c.company]), [['applicant', null, 'ASH HEATING AND AIR']]);
+  const db = openDb(':memory:'); db.saveLead({ ...row(['x']), detail: 'done', contacts: [{ role: 'contractor', name: null, company: 'DANA REED', phone: null, email: null }] }); db.saveLead(row(['DANA REED'])); const l = db.lead(row(['x']).id); db.close();
+  assert.deepEqual([l.detail, l.contacts.length, l.contacts[0].role], ['done', 1, 'applicant']);
+});
+
+test('A new city: its CSV report is read without anything written for that city', async () => {
+  const site = { kind: 'report', id: 'site-emmett-id', report: 'site-emmett-id', city: 'Emmett', state: 'ID', name: 'Emmett permits', lat: 43.87, lng: -116.5, hosts: ['x.test'], custom: true };
+  const csv = `Permit No.,Issue Status:,Issue Date:,Description:,Project Value:,Contractor:,Address:\r\nEM-0015,Issued,${us(6)},NEW HOME,"$750,000.00",OAK DESIGNS,445 E LOTUS LN\r\n`;
+  const r = await readReport(Buffer.from(csv), [...builtins(), site], { city: 'Emmett', name: 'https://x.test/report.csv' }), [l] = r.leads || r.rows;
+  assert.equal(l.no, 'EM-0015'); assert.equal(l.city, 'Emmett'); assert.equal(l.contacts[0].company, 'OAK DESIGNS');
 });
